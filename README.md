@@ -34,7 +34,7 @@ app/src/main/java/com/al/jmsearcher/
 │   ├── text/
 │   ├── codec/
 │   ├── developer/
-│   └── network/                     # 磁力链预览（数据来自 whatslink.info）
+│   └── network/                     # 磁力链预览、JMid 查询（章节预览与保存）
 └── ui/
     ├── components/                  # ToolBody、ToolCard、ResultBox
     └── theme/                       # 配色与排版
@@ -88,6 +88,7 @@ private val catalog: List<Tool> = listOf(
 - 新增分类时修改 `ToolCategory` 枚举即可；没有工具的分类会自动隐藏。
 - 工具数据只持久化 id，删除工具不会导致本地数据损坏。
 - 依赖第三方接口的工具需要在界面上标注数据来源（参考 `MagnetPreviewTool`）。
+- 下载类工具要优先使用 MediaStore 写入公共目录；Android 9 及以下才申请存储权限（参考 `JmChapterSaver`）。
 
 ## 构建
 

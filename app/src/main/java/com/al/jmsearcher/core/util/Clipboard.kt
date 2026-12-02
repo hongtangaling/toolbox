@@ -19,3 +19,15 @@ fun copyToClipboard(context: Context, text: String, label: String = "ToolBox") {
         Toast.makeText(context, context.getString(R.string.copied), Toast.LENGTH_SHORT).show()
     }
 }
+
+/** 读取剪贴板纯文本；剪贴板为空时返回 null。 */
+fun readClipboardText(context: Context): String? {
+    val manager = context.getSystemService(ClipboardManager::class.java) ?: return null
+    val clip = manager.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    return clip.getItemAt(0)
+        .coerceToText(context)
+        ?.toString()
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+}
