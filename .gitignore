@@ -1,0 +1,21 @@
+# Android Studio / IntelliJ
+.idea/
+*.iml
+
+# Gradle
+.gradle/
+build/
+captures/
+.kotlin/
+
+# Local configuration (contains local SDK path)
+local.properties
+
+# Native builds
+.externalNativeBuild/
+.cxx/
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+*.hprof

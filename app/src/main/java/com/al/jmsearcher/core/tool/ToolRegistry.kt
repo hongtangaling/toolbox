@@ -1,0 +1,55 @@
+package com.al.jmsearcher.core.tool
+
+import com.al.jmsearcher.tools.codec.Base64Tool
+import com.al.jmsearcher.tools.codec.UrlCodecTool
+import com.al.jmsearcher.tools.developer.JsonFormatterTool
+import com.al.jmsearcher.tools.text.TextCounterTool
+
+/**
+ * 工具注册表 —— 整个工具箱唯一的注册入口。
+ *
+ * 新增工具只需要两步：
+ * 1. 在 `tools/` 下创建实现 [Tool] 的对象；
+ * 2. 把该对象加入下面的 [catalog] 列表。
+ *
+ * 首页、搜索、收藏、最近使用都会自动感知新工具。
+ */
+object ToolRegistry {
+
+    private val catalog: List<Tool> = listOf(
+        // 文本
+        TextCounterTool,
+        // 编码转换
+        Base64Tool,
+        UrlCodecTool,
+        // 开发
+        JsonFormatterTool,
+    )
+
+    private val index: Map<String, Tool> = catalog.associateBy { it.metadata.id }
+
+    init {
+        val duplicates = catalog.groupBy { it.metadata.id }
+            .filterValues { it.size > 1 }
+            .keys
+        require(duplicates.isEmpty()) { "存在重复的工具 id: $duplicates" }
+    }
+
+    /** 全部工具，按注册顺序返回。 */
+    val all: List<Tool> get() = catalog
+
+    fun find(id: String): Tool? = index[id]
+
+    /** 首页搜索：匹配名称、描述、分类名与关键词。 */
+    fun search(query: String): List<Tool> {
+        val keyword = query.trim()
+        if (keyword.isEmpty()) return emptyList()
+        return catalog.filter { tool ->
+            val meta = tool.metadata
+            meta.name.contains(keyword, ignoreCase = true) ||
+                meta.description.contains(keyword, ignoreCase = true) ||
+                meta.category.label.contains(keyword, ignoreCase = true) ||
+                meta.keywords.any { it.contains(keyword, ignoreCase = true) }
+        }
+    }
+}
