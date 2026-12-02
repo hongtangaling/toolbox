@@ -63,7 +63,13 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.datastore.preferences)
 
+    // 网络类工具：HTTP 请求 + 远程截图加载
+    implementation(libs.okhttp)
+    implementation(libs.coil.compose)
+
     testImplementation(libs.junit)
+    // local unit test 下 android.jar 里的 org.json 只是空壳，这里换成真实实现
+    testImplementation(libs.org.json)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     debugImplementation(libs.androidx.compose.ui.tooling)

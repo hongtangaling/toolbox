@@ -3,6 +3,7 @@ package com.al.jmsearcher.core.tool
 import com.al.jmsearcher.tools.codec.Base64Tool
 import com.al.jmsearcher.tools.codec.UrlCodecTool
 import com.al.jmsearcher.tools.developer.JsonFormatterTool
+import com.al.jmsearcher.tools.network.magnet.MagnetPreviewTool
 import com.al.jmsearcher.tools.text.TextCounterTool
 
 /**
@@ -24,6 +25,8 @@ object ToolRegistry {
         UrlCodecTool,
         // 开发
         JsonFormatterTool,
+        // 网络
+        MagnetPreviewTool,
     )
 
     private val index: Map<String, Tool> = catalog.associateBy { it.metadata.id }

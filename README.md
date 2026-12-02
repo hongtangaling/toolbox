@@ -9,6 +9,7 @@
 - Kotlin 2.0 + Jetpack Compose（Material 3，内置高对比度浅色/深色主题，可选动态取色）
 - Navigation Compose
 - DataStore Preferences（收藏、最近使用）
+- OkHttp（网络请求）+ Coil（远程图片加载）
 - 单模块 + 分层包结构
 
 ## 目录结构
@@ -32,7 +33,8 @@ app/src/main/java/com/al/jmsearcher/
 ├── tools/                           # 各工具实现，按领域分包
 │   ├── text/
 │   ├── codec/
-│   └── developer/
+│   ├── developer/
+│   └── network/                     # 磁力链预览（数据来自 whatslink.info）
 └── ui/
     ├── components/                  # ToolBody、ToolCard、ResultBox
     └── theme/                       # 配色与排版
@@ -85,6 +87,7 @@ private val catalog: List<Tool> = listOf(
 - 业务逻辑与 Compose UI 分离，放在工具自己的类/函数中，便于单元测试（参考 `TextStats`）。
 - 新增分类时修改 `ToolCategory` 枚举即可；没有工具的分类会自动隐藏。
 - 工具数据只持久化 id，删除工具不会导致本地数据损坏。
+- 依赖第三方接口的工具需要在界面上标注数据来源（参考 `MagnetPreviewTool`）。
 
 ## 构建
 
