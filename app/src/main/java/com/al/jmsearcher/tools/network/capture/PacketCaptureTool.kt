@@ -112,6 +112,7 @@ object PacketCaptureTool : Tool {
         val state by CaptureRepository.state.collectAsStateWithLifecycle()
         val flows by CaptureRepository.flows.collectAsStateWithLifecycle()
         var filter by remember { mutableStateOf(CaptureFilter.ALL) }
+        var resourceFilter by remember { mutableStateOf(CaptureResource.ALL) }
         var selected by remember { mutableStateOf<CaptureFlow?>(null) }
         var rootStatus by remember { mutableStateOf<RootAccess.Status>(RootAccess.Status.NotChecked) }
         var mitmEnabled by remember { mutableStateOf(HttpsMitm.enabled) }
@@ -180,8 +181,8 @@ object PacketCaptureTool : Tool {
             }
         }
 
-        val filtered = remember(flows, filter) {
-            flows.filter(filter::matches)
+        val filtered = remember(flows, filter, resourceFilter) {
+            flows.filter { filter.matches(it) && resourceFilter.matches(it) }
         }
         val totalSent = remember(flows) { flows.sumOf { it.bytesSent } }
         val totalReceived = remember(flows) { flows.sumOf { it.bytesReceived } }
@@ -222,10 +223,21 @@ object PacketCaptureTool : Tool {
             }
 
             item {
-                FilterRow(
-                    selected = filter,
-                    onSelect = { filter = it },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 资源类型与协议是两个维度，同时生效。
+                    FilterRow(
+                        entries = CaptureResource.entries,
+                        selected = resourceFilter,
+                        label = { it.label },
+                        onSelect = { resourceFilter = it },
+                    )
+                    FilterRow(
+                        entries = CaptureFilter.entries,
+                        selected = filter,
+                        label = { it.label },
+                        onSelect = { filter = it },
+                    )
+                }
             }
 
             if (filtered.isEmpty()) {
@@ -605,9 +617,11 @@ private enum class CaptureFilter(val label: String) {
 }
 
 @Composable
-private fun FilterRow(
-    selected: CaptureFilter,
-    onSelect: (CaptureFilter) -> Unit,
+private fun <T> FilterRow(
+    entries: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -615,11 +629,11 @@ private fun FilterRow(
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        CaptureFilter.entries.forEach { filter ->
+        entries.forEach { entry ->
             FilterChip(
-                selected = filter == selected,
-                onClick = { onSelect(filter) },
-                label = { Text(filter.label) },
+                selected = entry == selected,
+                onClick = { onSelect(entry) },
+                label = { Text(label(entry)) },
             )
         }
     }

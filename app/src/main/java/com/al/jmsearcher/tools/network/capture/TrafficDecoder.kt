@@ -21,7 +21,7 @@ internal object TrafficDecoder {
     // 与 FlowBuilder 的嗅探上限保持一致，请求头（尤其是 Cookie/UA 客户端提示）
     // 可能超过 2KB，太小会导致找不到头部结束位置而始终无法解码。
     private const val MAX_TEXT_BYTES = 64 * 1024
-    private const val MAX_CHARS = 6000
+    private const val MAX_CHARS = 24_000
     private const val MAX_BODY_BYTES = 64 * 1024
 
     /** DNS（UDP 单包，或 TCP 带 2 字节长度前缀）。 */
@@ -37,15 +37,25 @@ internal object TrafficDecoder {
     }
 
     /**
-     * 明文 HTTP 请求/响应文本，二进制内容返回头部 + 说明。
+     * 明文 HTTP 请求/响应文本，同一条连接上的多条报文逐条解码。
      *
      * 这里拿到的是线路上的原始字节，可能带 chunked 分块和 gzip/deflate 压缩。
      * 直接按 UTF-8 显示会变成乱码，所以先去掉分块、解压，再按 Content-Type
      * 判断是文本还是二进制；无法安全解析时只显示头部。
      */
     fun decodeHttp(data: ByteArray, offset: Int, length: Int): String? {
-        val payload = extractHttp(data, offset, length) ?: return null
-        val builder = StringBuilder(payload.headerText.trimEnd())
+        val payloads = extractHttpMessages(data, offset, length)
+        if (payloads.isEmpty()) return null
+        val builder = StringBuilder()
+        payloads.forEachIndexed { index, payload ->
+            if (index > 0) builder.append("\n\n")
+            appendPayload(builder, payload)
+        }
+        return builder.toString().take(MAX_CHARS)
+    }
+
+    private fun appendPayload(builder: StringBuilder, payload: HttpPayload) {
+        builder.append(payload.headerText.trimEnd())
         val body = payload.body
         when {
             body == null ->
@@ -73,7 +83,6 @@ internal object TrafficDecoder {
                 }
             }
         }
-        return builder.toString().take(MAX_CHARS)
     }
 
     /** 解析后的 HTTP 报文：头部文本、去掉分块并解压后的正文、内容类型。 */
@@ -86,48 +95,116 @@ internal object TrafficDecoder {
     )
 
     /**
-     * 把线路上的 HTTP 字节解析成头部与正文，供文本解码和图片预览共用。
-     * 头部不完整或不是 HTTP 时返回 null。
+     * 把线路上的 HTTP 字节解析成每条报文的头部与正文。
+     *
+     * keep-alive 连接上会连续出现多条请求/响应，必须按 Content-Length 或
+     * chunked 分块找到报文边界，否则只能看到第一条报文的正文。
+     * 头部不完整或不是 HTTP 时返回空列表。
      */
-    internal fun extractHttp(data: ByteArray, offset: Int, length: Int): HttpPayload? {
-        if (length <= 4) return null
-        val size = minOf(length, MAX_TEXT_BYTES)
+    internal fun extractHttpMessages(
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+    ): List<HttpPayload> {
+        if (length <= 4) return emptyList()
+        val limit = offset + minOf(length, MAX_TEXT_BYTES)
+        val messages = ArrayList<HttpPayload>()
+        var cursor = offset
+        while (cursor < limit) {
+            val parsed = parseHttpMessage(data, cursor, limit) ?: break
+            messages += parsed.payload
+            if (!parsed.hasNext || parsed.nextOffset <= cursor) break
+            cursor = parsed.nextOffset
+        }
+        return messages
+    }
+
+    /** 兼容旧调用：只取第一条报文。 */
+    internal fun extractHttp(data: ByteArray, offset: Int, length: Int): HttpPayload? =
+        extractHttpMessages(data, offset, length).firstOrNull()
+
+    private class ParsedHttpMessage(
+        val payload: HttpPayload,
+        val nextOffset: Int,
+        val hasNext: Boolean,
+    )
+
+    private fun parseHttpMessage(data: ByteArray, start: Int, limit: Int): ParsedHttpMessage? {
+        if (limit - start <= 4) return null
         // 请求行里的 URL 可能很长（带大量查询参数），不能只看前 200 字节。
-        val firstLineEnd = (0 until size).firstOrNull {
-            data[offset + it].toInt() == '\n'.code
+        val firstLineEnd = (start until limit).firstOrNull {
+            data[it].toInt() == '\n'.code
         } ?: return null
-        val firstLine = String(data, offset, firstLineEnd, Charsets.ISO_8859_1).trimEnd('\r')
-        val looksLikeHttp = firstLine.startsWith("HTTP/") ||
-            firstLine.substringBefore(' ').uppercase() in HTTP_METHODS
-        if (!looksLikeHttp) return null
+        val firstLine = String(data, start, firstLineEnd - start, Charsets.ISO_8859_1)
+            .trimEnd('\r')
+        val response = firstLine.startsWith("HTTP/")
+        val request = !response && firstLine.substringBefore(' ').uppercase() in HTTP_METHODS
+        if (!response && !request) return null
 
         // 头部还没接收完整时先不生成文本，后续数据块到达后重新解码。
-        val headerEnd = headerEnd(data, offset, size)
-        if (headerEnd < 0) return null
+        val headerLength = headerEnd(data, start, limit - start)
+        if (headerLength < 0) return null
+        val headerEndOffset = start + headerLength
+        val headerText = String(data, start, headerLength, Charsets.ISO_8859_1)
 
-        val headerText = String(data, offset, headerEnd, Charsets.ISO_8859_1)
-        val rawBody = data.copyOfRange(offset + headerEnd, offset + size)
-        val transferEncoding = headerValue(headerText, "transfer-encoding").lowercase()
-        val contentEncoding = headerValue(headerText, "content-encoding").lowercase()
         val contentType = headerValue(headerText, "content-type")
-
-        val chunked = if (transferEncoding.contains("chunked")) {
-            dechunk(rawBody)
-        } else {
-            ChunkedBody(rawBody, complete = true)
-        }
+        val contentEncoding = headerValue(headerText, "content-encoding").lowercase()
+        val transferEncoding = headerValue(headerText, "transfer-encoding").lowercase()
         val expectedLength = headerValue(headerText, "content-length").toLongOrNull()
-        val bodyComplete = chunked.complete &&
-            (expectedLength == null || expectedLength <= chunked.data.size)
+        val chunked = transferEncoding.contains("chunked")
+
+        // 1xx/204/304 响应没有正文；无状态码的响应也按无正文处理。
+        val status = if (response) firstLine.split(' ').getOrNull(1)?.toIntOrNull() else null
+        val noBody = response &&
+            (status == null || status in 100..199 || status == 204 || status == 304)
+
+        var rawBody = ByteArray(0)
+        var bodyComplete = true
+        var nextOffset = headerEndOffset
+        var hasNext = true
+        when {
+            noBody -> Unit
+
+            chunked -> {
+                val result = dechunk(data, headerEndOffset, limit)
+                rawBody = result.data
+                bodyComplete = result.complete &&
+                    (expectedLength == null || expectedLength <= result.data.size)
+                nextOffset = result.end
+            }
+
+            expectedLength != null -> {
+                val available = limit - headerEndOffset
+                val bodySize = minOf(expectedLength, available.toLong()).toInt()
+                rawBody = data.copyOfRange(headerEndOffset, headerEndOffset + bodySize)
+                bodyComplete = available.toLong() >= expectedLength
+                nextOffset = headerEndOffset + bodySize
+            }
+
+            response -> {
+                // 没有 Content-Length 也没有 chunked，正文以连接关闭为界，
+                // 无法确定下一条报文的起点，只能按已捕获内容解码这一条。
+                rawBody = data.copyOfRange(headerEndOffset, limit)
+                bodyComplete = false
+                nextOffset = limit
+                hasNext = false
+            }
+
+            // 请求既无 Content-Length 也无 chunked：没有正文，后续字节是下一条请求。
+        }
 
         val body = when {
-            chunked.data.isEmpty() -> ByteArray(0)
-            contentEncoding.isEmpty() || contentEncoding == "identity" -> chunked.data
-            contentEncoding.contains("gzip") -> gunzip(chunked.data)
-            contentEncoding.contains("deflate") -> inflate(chunked.data)
+            rawBody.isEmpty() -> ByteArray(0)
+            contentEncoding.isEmpty() || contentEncoding == "identity" -> rawBody
+            contentEncoding.contains("gzip") -> gunzip(rawBody)
+            contentEncoding.contains("deflate") -> inflate(rawBody)
             else -> null
         }
-        return HttpPayload(headerText, contentType, contentEncoding, body, bodyComplete)
+        return ParsedHttpMessage(
+            payload = HttpPayload(headerText, contentType, contentEncoding, body, bodyComplete),
+            nextOffset = nextOffset,
+            hasNext = hasNext,
+        )
     }
 
     /** 响应正文是否为图片（详情页据此渲染预览）。 */
@@ -148,7 +225,16 @@ internal object TrafficDecoder {
         return -1
     }
 
-    private fun headerValue(headers: String, name: String): String {
+    /** 取出请求行里的目标路径，例如 `GET /a/b.js?x=1 HTTP/1.1` 返回 `/a/b.js?x=1`。 */
+internal fun requestTarget(headerText: String): String? {
+    val line = headerText.lineSequence().firstOrNull()?.trimEnd('\r') ?: return null
+    val parts = line.split(' ').filter { it.isNotEmpty() }
+    if (parts.size < 3) return null
+    if (parts[0].uppercase() !in HTTP_METHODS) return null
+    return parts[1]
+}
+
+internal fun headerValue(headers: String, name: String): String {
         for (line in headers.lineSequence()) {
             val colon = line.indexOf(':')
             if (colon <= 0) continue
@@ -159,44 +245,60 @@ internal object TrafficDecoder {
         return ""
     }
 
-    private data class ChunkedBody(val data: ByteArray, val complete: Boolean)
+    private data class ChunkedBody(val data: ByteArray, val complete: Boolean, val end: Int)
 
-    /** 去掉 `Transfer-Encoding: chunked` 的分块长度行与结尾 0 块。 */
-    private fun dechunk(body: ByteArray): ChunkedBody {
+    /**
+     * 去掉 `Transfer-Encoding: chunked` 的分块长度行与结尾 0 块，
+     * 同时返回报文结束位置，用于继续解析下一条响应。
+     */
+    private fun dechunk(data: ByteArray, start: Int, limit: Int): ChunkedBody {
         val out = ByteArrayOutputStream()
-        var cursor = 0
+        var cursor = start
         var complete = false
-        while (cursor < body.size) {
-            val lineEnd = findCrLf(body, cursor)
-                ?: return ChunkedBody(out.toByteArray(), false)
-            val line = String(body, cursor, lineEnd - cursor, Charsets.ISO_8859_1)
+        while (cursor < limit) {
+            val lineEnd = findCrLf(data, cursor, limit)
+                ?: return ChunkedBody(out.toByteArray(), false, limit)
+            val line = String(data, cursor, lineEnd - cursor, Charsets.ISO_8859_1)
             val size = line.substringBefore(';').trim().toIntOrNull(16)
-                ?: return ChunkedBody(out.toByteArray(), false)
+                ?: return ChunkedBody(out.toByteArray(), false, limit)
             cursor = lineEnd + 2
             if (size == 0) {
-                complete = true
+                // 跳过可选的 trailer，直到空行；报文在此结束。
+                var trailerEnd = cursor
+                var terminated = false
+                while (trailerEnd < limit) {
+                    val eol = findCrLf(data, trailerEnd, limit) ?: break
+                    val empty = eol == trailerEnd
+                    trailerEnd = eol + 2
+                    if (empty) {
+                        terminated = true
+                        break
+                    }
+                }
+                complete = terminated
+                cursor = if (terminated) trailerEnd else limit
                 break
             }
-            if (cursor + size > body.size) {
-                out.write(body, cursor, body.size - cursor)
-                return ChunkedBody(out.toByteArray(), false)
+            if (cursor + size > limit) {
+                out.write(data, cursor, limit - cursor)
+                return ChunkedBody(out.toByteArray(), false, limit)
             }
-            out.write(body, cursor, size)
+            out.write(data, cursor, size)
             cursor += size
-            if (cursor + 1 < body.size &&
-                body[cursor].toInt() == '\r'.code &&
-                body[cursor + 1].toInt() == '\n'.code
+            if (cursor + 1 < limit &&
+                data[cursor].toInt() == '\r'.code &&
+                data[cursor + 1].toInt() == '\n'.code
             ) {
                 cursor += 2
-            } else if (cursor < body.size) {
-                return ChunkedBody(out.toByteArray(), false)
+            } else if (cursor < limit) {
+                return ChunkedBody(out.toByteArray(), false, limit)
             }
         }
-        return ChunkedBody(out.toByteArray(), complete)
+        return ChunkedBody(out.toByteArray(), complete, cursor)
     }
 
-    private fun findCrLf(data: ByteArray, start: Int): Int? {
-        for (index in start until data.size - 1) {
+    private fun findCrLf(data: ByteArray, start: Int, limit: Int): Int? {
+        for (index in start until limit - 1) {
             if (data[index].toInt() == '\r'.code && data[index + 1].toInt() == '\n'.code) {
                 return index
             }

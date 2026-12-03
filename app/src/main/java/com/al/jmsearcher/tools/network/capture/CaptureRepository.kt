@@ -141,6 +141,10 @@ internal class FlowBuilder(
     private var receivedDecoded: String? = null
     // 响应正文是图片时保留原始字节，详情页直接渲染预览。
     private var receivedImage: ByteArray? = null
+    // 资源类型分类所需的第一个请求路径、响应类型与 WebSocket 标记。
+    private var requestTarget: String = ""
+    private var responseContentType: String = ""
+    private var webSocket: Boolean = false
     // 上次解码时嗅探缓冲的大小，用于判断是否需要随新数据重新解码。
     private var sentDecodedSize = -1
     private var receivedDecodedSize = -1
@@ -243,6 +247,9 @@ internal class FlowBuilder(
             receivedImage = null
             sentDecodedSize = -1
             receivedDecodedSize = -1
+            requestTarget = ""
+            responseContentType = ""
+            webSocket = false
             if (this.serverName.isEmpty() || this.serverName == host) {
                 this.serverName = serverName
             }
@@ -268,6 +275,7 @@ internal class FlowBuilder(
             receivedDecoded = receivedDecoded,
             receivedImage = receivedImage,
             intercepted = intercepted,
+            resource = CaptureResource.classify(responseContentType, requestTarget, webSocket),
         )
     }
 
@@ -288,6 +296,22 @@ internal class FlowBuilder(
         }
         // 头部未收齐时 decodeHttp 返回 null 属于正常情况，不能覆盖已有结果。
         if (decoded != null) sentDecoded = decoded
+        if (protocol == "HTTP" || protocol == "HTTPS") {
+            val messages = TrafficDecoder.extractHttpMessages(data, 0, data.size)
+            if (messages.isNotEmpty()) {
+                if (requestTarget.isEmpty()) {
+                    TrafficDecoder.requestTarget(messages.first().headerText)
+                        ?.let { requestTarget = it }
+                }
+                if (!webSocket && messages.any {
+                        TrafficDecoder.headerValue(it.headerText, "upgrade")
+                            .contains("websocket", ignoreCase = true)
+                    }
+                ) {
+                    webSocket = true
+                }
+            }
+        }
     }
 
     private fun decodeReceivedIfNeeded() {
@@ -303,9 +327,24 @@ internal class FlowBuilder(
         }
         // 图片不走文本显示，单独保留正文原始字节供详情页渲染。
         if (protocol == "HTTP" || protocol == "HTTPS") {
-            TrafficDecoder.extractHttp(data, 0, data.size)?.let { payload ->
-                receivedImage = payload.body?.takeIf {
-                    payload.bodyComplete && TrafficDecoder.isImageType(payload.contentType)
+            val messages = TrafficDecoder.extractHttpMessages(data, 0, data.size)
+            if (messages.isNotEmpty()) {
+                // keep-alive 上可能有多条响应，取最后一张完整图片作为预览。
+                receivedImage = messages.lastOrNull {
+                    it.body != null && it.bodyComplete &&
+                        TrafficDecoder.isImageType(it.contentType)
+                }?.body
+                // 以第一条响应的类型为准，和详情里展示的请求/响应保持一致。
+                if (responseContentType.isEmpty()) {
+                    messages.firstOrNull { it.contentType.isNotEmpty() }
+                        ?.let { responseContentType = it.contentType }
+                }
+                if (!webSocket && messages.any {
+                        it.headerText.startsWith("HTTP/1.1 101") ||
+                            it.headerText.startsWith("HTTP/1.0 101")
+                    }
+                ) {
+                    webSocket = true
                 }
             }
         }

@@ -35,6 +35,8 @@ data class CaptureFlow(
     val receivedImage: ByteArray? = null,
     /** 是否通过 Root 模式的中间人解密得到（协议显示为 HTTPS）。 */
     val intercepted: Boolean = false,
+    /** 近似资源类型（参考开发者工具的网络面板），用于按类型筛选。 */
+    val resource: CaptureResource = CaptureResource.OTHER,
 )
 
 /** 抓包服务的运行状态。 */

@@ -123,6 +123,81 @@ class TrafficDecoderTest {
     }
 
     @Test
+    fun `keep-alive 连接上的多条响应逐条解码`() {
+        val body1 = """{"code":0,"message":"success","data":0}"""
+        val body2 = """{"code":0,"data":{"shopId":1785756701,"name":"demo"}}"""
+        val first = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/json\r\n" +
+            "Content-Length: ${body1.toByteArray(Charsets.UTF_8).size}\r\n" +
+            "\r\n" + body1
+        val second = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/json\r\n" +
+            "Content-Length: ${body2.toByteArray(Charsets.UTF_8).size}\r\n" +
+            "\r\n" + body2
+        val stream = (first + second).toByteArray(Charsets.ISO_8859_1)
+
+        val messages = TrafficDecoder.extractHttpMessages(stream, 0, stream.size)
+        assertEquals(2, messages.size)
+        val text = TrafficDecoder.decodeHttp(stream, 0, stream.size)
+        assertTrue(text != null)
+        assertTrue(text!!.contains(body1))
+        assertTrue(text.contains(body2))
+    }
+
+    @Test
+    fun `chunked 响应结束后继续解析下一条响应`() {
+        val body1 = """{"code":0,"data":0}"""
+        val gzipped = ByteArrayOutputStream().also { out ->
+            GZIPOutputStream(out).use { it.write(body1.toByteArray(Charsets.UTF_8)) }
+        }.toByteArray()
+        val chunked = ByteArrayOutputStream().also { out ->
+            out.write("${gzipped.size.toString(16)}\r\n".toByteArray(Charsets.ISO_8859_1))
+            out.write(gzipped)
+            out.write("\r\n0\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+        }
+        val body2 = """{"code":0,"data":{"id":605}}"""
+        val stream = ByteArrayOutputStream().also { out ->
+            out.write(
+                ("HTTP/1.1 200 \r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Transfer-Encoding: chunked\r\n" +
+                    "Content-Encoding: gzip\r\n" +
+                    "\r\n").toByteArray(Charsets.ISO_8859_1),
+            )
+            out.write(chunked.toByteArray())
+            out.write(
+                ("HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Content-Length: ${body2.toByteArray(Charsets.UTF_8).size}\r\n" +
+                    "\r\n" + body2).toByteArray(Charsets.ISO_8859_1),
+            )
+        }.toByteArray()
+
+        val messages = TrafficDecoder.extractHttpMessages(stream, 0, stream.size)
+        assertEquals(2, messages.size)
+        assertEquals(body1, String(messages[0].body!!, Charsets.UTF_8))
+        val text = TrafficDecoder.decodeHttp(stream, 0, stream.size)
+        assertTrue(text != null)
+        assertTrue(text!!.contains(body1))
+        assertTrue(text.contains(body2))
+    }
+
+    @Test
+    fun `多条请求不会被当成上一条的正文`() {
+        val stream = (
+            "GET /api/a HTTP/1.1\r\nHost: example.com\r\n\r\n" +
+                "GET /api/b HTTP/1.1\r\nHost: example.com\r\n\r\n"
+            ).toByteArray(Charsets.ISO_8859_1)
+
+        val messages = TrafficDecoder.extractHttpMessages(stream, 0, stream.size)
+        assertEquals(2, messages.size)
+        val text = TrafficDecoder.decodeHttp(stream, 0, stream.size)
+        assertTrue(text != null)
+        assertTrue(text!!.contains("GET /api/a"))
+        assertTrue(text.contains("GET /api/b"))
+    }
+
+    @Test
     fun `提取完整图片正文供预览`() {
         val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
         val head = (

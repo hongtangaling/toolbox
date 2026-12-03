@@ -32,6 +32,30 @@ class FlowBuilderTest {
     }
 
     @Test
+    fun `同一连接的多条响应都能解码`() {
+        val flow = FlowBuilder("tcp-3", CaptureTransport.TCP, "example.com", 443, "1.2.3.4")
+        flow.markIntercepted("example.com")
+        val body1 = """{"code":0,"data":0}"""
+        val body2 = """{"code":0,"data":{"id":605}}"""
+        val stream = (
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Length: ${body1.length}\r\n" +
+                "\r\n" + body1 +
+                "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Length: ${body2.length}\r\n" +
+                "\r\n" + body2
+            ).toByteArray(Charsets.ISO_8859_1)
+
+        flow.onServerData(stream, 0, stream.size)
+        val decoded = flow.snapshot().receivedDecoded
+        assertTrue(decoded != null)
+        assertTrue(decoded!!.contains(body1))
+        assertTrue(decoded.contains(body2))
+    }
+
+    @Test
     fun `完整图片响应保留预览字节`() {
         val flow = FlowBuilder("tcp-2", CaptureTransport.TCP, "example.com", 443, "1.2.3.4")
         flow.markIntercepted("example.com")
