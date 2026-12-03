@@ -1,8 +1,12 @@
 package com.al.jmsearcher.tools.network.capture
 
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.zip.GZIPOutputStream
 
 class TrafficDecoderTest {
 
@@ -87,6 +91,69 @@ class TrafficDecoderTest {
     fun `二进制内容不作为 HTTP 文本`() {
         val binary = ByteArray(64) { (0x80 + it).toByte() }
         assertNull(TrafficDecoder.decodeHttp(binary, 0, binary.size))
+    }
+
+    @Test
+    fun `解压 chunked gzip 响应`() {
+        val json = """{"code":401,"message":"访问此资源需要完整的身份验证"}"""
+            .toByteArray(Charsets.UTF_8)
+        val gzipped = ByteArrayOutputStream().also { out ->
+            GZIPOutputStream(out).use { it.write(json) }
+        }.toByteArray()
+        val chunked = ByteArrayOutputStream().also { out ->
+            out.write("${gzipped.size.toString(16)}\r\n".toByteArray(Charsets.ISO_8859_1))
+            out.write(gzipped)
+            out.write("\r\n0\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+        }.toByteArray()
+        val head = (
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json; charset=UTF-8\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Content-Encoding: gzip\r\n" +
+                "\r\n"
+            ).toByteArray(Charsets.ISO_8859_1)
+        val response = head + chunked
+
+        val text = TrafficDecoder.decodeHttp(response, 0, response.size)
+        assertTrue(text != null)
+        assertTrue(text!!.contains("Content-Encoding: gzip"))
+        assertTrue(text.contains("\"code\":401"))
+        // 正文应只剩解压后的 JSON，不含分块长度行或 gzip 字节
+        assertEquals(String(json, Charsets.UTF_8), text.substringAfter("\n\n"))
+    }
+
+    @Test
+    fun `提取完整图片正文供预览`() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        val head = (
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: image/png\r\n" +
+                "Content-Length: 4\r\n" +
+                "\r\n"
+            ).toByteArray(Charsets.ISO_8859_1)
+        val response = head + png
+
+        val payload = TrafficDecoder.extractHttp(response, 0, response.size)
+        assertTrue(payload != null)
+        assertTrue(payload!!.bodyComplete)
+        assertTrue(payload.body!!.contentEquals(png))
+        assertTrue(TrafficDecoder.isImageType(payload.contentType))
+    }
+
+    @Test
+    fun `二进制正文只显示说明`() {
+        val head = (
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: image/webp\r\n" +
+                "Content-Length: 4\r\n" +
+                "\r\n"
+            ).toByteArray(Charsets.ISO_8859_1)
+        val response = head + byteArrayOf(0x52, 0x49, 0x46, 0x46)
+
+        val text = TrafficDecoder.decodeHttp(response, 0, response.size)
+        assertTrue(text != null)
+        assertTrue(text!!.contains("二进制正文 4 字节，已省略"))
+        assertFalse(text.contains("RIFF"))
     }
 
     private fun dnsQuery(host: String): ByteArray {

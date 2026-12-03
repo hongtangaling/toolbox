@@ -5,12 +5,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -61,6 +63,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -847,6 +851,7 @@ private fun FlowDetailDialog(
                 DetailLine("发送", formatBytes(flow.bytesSent))
                 DetailLine("接收", formatBytes(flow.bytesReceived))
                 flow.sentDecoded?.let { TextBlock("客户端 → 服务端（已解码）", it) }
+                flow.receivedImage?.let { ImageBlock("服务端 → 客户端（图片预览）", it) }
                 flow.receivedDecoded?.let { TextBlock("服务端 → 客户端（已解码）", it) }
                 HexBlock("客户端 → 服务端（原始字节，前 256 字节）", flow.sentPreview)
                 HexBlock("服务端 → 客户端（原始字节，前 256 字节）", flow.receivedPreview)
@@ -899,6 +904,43 @@ private fun TextBlock(title: String, content: String) {
                     modifier = Modifier.padding(10.dp),
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 服务端返回完整图片时直接渲染预览。
+ *
+ * 图片解码只在正文完整时进行；截断的数据交给 BitmapFactory 通常会失败，
+ * 此时保留标题说明，文本块里仍有“已捕获前 N 字节”的提示。
+ */
+@Composable
+private fun ImageBlock(title: String, bytes: ByteArray) {
+    val bitmap = remember(bytes) {
+        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = if (bitmap == null) "$title（无法解码）" else "$title（${bytes.size} 字节）",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (bitmap != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "响应图片预览",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .padding(8.dp),
+                    contentScale = ContentScale.Fit,
                 )
             }
         }

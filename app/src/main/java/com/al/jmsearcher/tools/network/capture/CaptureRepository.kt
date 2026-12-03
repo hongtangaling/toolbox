@@ -139,6 +139,11 @@ internal class FlowBuilder(
     private var receivedPreview = ""
     private var sentDecoded: String? = null
     private var receivedDecoded: String? = null
+    // 响应正文是图片时保留原始字节，详情页直接渲染预览。
+    private var receivedImage: ByteArray? = null
+    // 上次解码时嗅探缓冲的大小，用于判断是否需要随新数据重新解码。
+    private var sentDecodedSize = -1
+    private var receivedDecodedSize = -1
     private var inspectAttempts = 0
     private var intercepted = false
 
@@ -232,6 +237,12 @@ internal class FlowBuilder(
         synchronized(this) {
             intercepted = true
             protocol = "HTTPS"
+            // 之前可能按 TCP 看过加密数据，改为明文后需要重新解码。
+            sentDecoded = null
+            receivedDecoded = null
+            receivedImage = null
+            sentDecodedSize = -1
+            receivedDecodedSize = -1
             if (this.serverName.isEmpty() || this.serverName == host) {
                 this.serverName = serverName
             }
@@ -255,34 +266,50 @@ internal class FlowBuilder(
             receivedPreview = receivedPreview,
             sentDecoded = sentDecoded,
             receivedDecoded = receivedDecoded,
+            receivedImage = receivedImage,
             intercepted = intercepted,
         )
     }
 
     private fun decodeSentIfNeeded() {
-        if (sentDecoded != null) return
         if (protocol !in TCP_DECODABLE) return
-        if (sentSniff.size() == 0) return
+        // 首块可能只有头部，正文在后续数据块里；嗅探缓冲增长后要重新解码，
+        // 否则会把“正文尚未接收完整”的中间结果永久缓存下来。
+        val size = sentSniff.size()
+        if (size == 0 || size == sentDecodedSize) return
+        sentDecodedSize = size
         val data = sentSniff.toByteArray()
-        sentDecoded = when (protocol) {
+        val decoded = when (protocol) {
             // TCP DNS 报文前有 2 字节长度前缀
             "DNS" -> TrafficDecoder.decodeDns(data, 0, data.size, tcpFramed = true)
             // HTTPS 是中间人解密后的明文，与 HTTP 走同一套解码。
             "HTTP", "HTTPS" -> TrafficDecoder.decodeHttp(data, 0, data.size)
             else -> null
         }
+        // 头部未收齐时 decodeHttp 返回 null 属于正常情况，不能覆盖已有结果。
+        if (decoded != null) sentDecoded = decoded
     }
 
     private fun decodeReceivedIfNeeded() {
-        if (receivedDecoded != null) return
         if (protocol !in TCP_DECODABLE) return
-        if (receivedSniff.size() == 0) return
+        val size = receivedSniff.size()
+        if (size == 0 || size == receivedDecodedSize) return
+        receivedDecodedSize = size
         val data = receivedSniff.toByteArray()
-        receivedDecoded = when (protocol) {
+        val decoded = when (protocol) {
             "DNS" -> TrafficDecoder.decodeDns(data, 0, data.size, tcpFramed = true)
             "HTTP", "HTTPS" -> TrafficDecoder.decodeHttp(data, 0, data.size)
             else -> null
         }
+        // 图片不走文本显示，单独保留正文原始字节供详情页渲染。
+        if (protocol == "HTTP" || protocol == "HTTPS") {
+            TrafficDecoder.extractHttp(data, 0, data.size)?.let { payload ->
+                receivedImage = payload.body?.takeIf {
+                    payload.bodyComplete && TrafficDecoder.isImageType(payload.contentType)
+                }
+            }
+        }
+        if (decoded != null) receivedDecoded = decoded
     }
 
     private fun inspectTcpIfNeeded() {
@@ -327,7 +354,8 @@ internal class FlowBuilder(
     }
 
     companion object {
-        private const val SNIFF_LIMIT = 8192
+        // 保留更多载荷用于解码与图片预览；每方向 64KB，300 条连接最坏约 38MB。
+        private const val SNIFF_LIMIT = 64 * 1024
         private const val PREVIEW_LIMIT = 256
         private const val MAX_INSPECT_ATTEMPTS = 8
         private const val HEX = "0123456789abcdef"

@@ -96,6 +96,8 @@ VpnService TUN ──tun2socks(gVisor)──> 本地 127.0.0.1 SOCKS5 ──> �
   流量大小与原始字节的十六进制预览。
 - 可读协议会额外解码成文本：DNS 的查询/应答（含 CNAME、A/AAAA 等解析结果）
   和明文 HTTP 的请求/响应；UDP DNS 按事务 ID 配对，保证查询与应答对应。
+- 响应正文是图片（`Content-Type: image/*`）且完整落在抓包缓冲内时，详情页会直接
+  渲染缩略预览；缓冲上限为每方向 64KB，更大的图片仍只显示头部和截断提示。
 - 内置 Root 检测：点击后仅执行 `su -c id` 判断设备是否已有 Root，不会尝试提权；
   未 Root 时抓包行为不变。
 - 检测到 Root 后可手动启用「HTTPS 解密」：把应用生成的自签 CA 通过 Root

@@ -31,6 +31,8 @@ data class CaptureFlow(
     val sentDecoded: String? = null,
     /** DNS / 明文 HTTP 等可读协议解码后的响应内容。 */
     val receivedDecoded: String? = null,
+    /** 响应正文是完整图片时的原始字节，用于详情页预览。 */
+    val receivedImage: ByteArray? = null,
     /** 是否通过 Root 模式的中间人解密得到（协议显示为 HTTPS）。 */
     val intercepted: Boolean = false,
 )
