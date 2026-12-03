@@ -67,6 +67,11 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
 
+    // 网络抓包：VpnService 内的用户态 TCP/IP 栈（gVisor）与 SOCKS5 转发
+    implementation(libs.tun2socks)
+    // HTTPS 解密（仅 Root 模式）：生成 CA 与按域名签发临时证书
+    implementation(libs.bouncycastle.bcpkix)
+
     testImplementation(libs.junit)
     // local unit test 下 android.jar 里的 org.json 只是空壳，这里换成真实实现
     testImplementation(libs.org.json)

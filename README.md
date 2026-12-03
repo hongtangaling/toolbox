@@ -34,7 +34,7 @@ app/src/main/java/com/al/jmsearcher/
 │   ├── text/
 │   ├── codec/
 │   ├── developer/
-│   └── network/                     # 磁力链预览、JMid 查询（章节预览与保存）
+│   └── network/                     # 磁力链预览、JMid 查询（章节预览与保存）、免 Root 抓包
 └── ui/
     ├── components/                  # ToolBody、ToolCard、ResultBox
     └── theme/                       # 配色与排版
@@ -77,6 +77,32 @@ private val catalog: List<Tool> = listOf(
 ```
 
 **第 3 步：运行。** 首页、搜索、收藏、最近使用会自动出现新工具。
+
+## 网络抓包（免 Root）
+
+`tools/network/capture/` 通过 `VpnService` 接管设备 TCP/UDP 流量，不需要 Root：
+
+```
+VpnService TUN ──tun2socks(gVisor)──> 本地 127.0.0.1 SOCKS5 ──> 应用直连（已排除在 VPN 外）
+```
+
+- 首次使用需要在系统弹窗中明确授权 VPN，抓包期间通知栏常驻前台服务，可随时停止。
+- 本应用通过 `addDisallowedApplication` 排除在 VPN 外，因此 SOCKS5 转发不会回环；
+  此时 `VpnService.protect()` 会返回 false，属于正常现象。
+- TUN 的 fd 用 `detachFd()` 交给 tun2socks，由 `Engine.stop()` 负责关闭；
+  Java 侧不能再关一次，否则 fd 复用会触发 fdsan 导致进程崩溃。
+- 只覆盖 TCP/UDP：ICMP 等原始 IP 协议不会转发，TLS/QUIC 载荷保持加密。
+- 列表内容全部在内存中，最多保留 300 条连接；可查看目标地址、SNI/HTTP Host、
+  流量大小与原始字节的十六进制预览。
+- 可读协议会额外解码成文本：DNS 的查询/应答（含 CNAME、A/AAAA 等解析结果）
+  和明文 HTTP 的请求/响应；UDP DNS 按事务 ID 配对，保证查询与应答对应。
+- 内置 Root 检测：点击后仅执行 `su -c id` 判断设备是否已有 Root，不会尝试提权；
+  未 Root 时抓包行为不变。
+- 检测到 Root 后可手动启用「HTTPS 解密」：把应用生成的自签 CA 通过 Root
+  bind mount 到 `/system/etc/security/cacerts`，抓包时对 443/TCP 连接按 SNI
+  动态签发证书做中间人解密，明文复用同一套请求/响应解码。证书固定、QUIC、
+  HTTP/2-only 以及微信等私有协议仍可能无法解密；停止抓包不会自动卸载证书，
+  用完需点「停止并卸载证书」。
 
 ## 约定
 

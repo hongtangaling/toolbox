@@ -18,4 +18,10 @@
     <string name="action_unfavorite">取消收藏</string>
     <string name="copied">已复制到剪贴板</string>
     <string name="tool_not_found">工具不存在或已被移除</string>
+
+    <!-- 网络抓包 -->
+    <string name="capture_notification_channel">网络抓包</string>
+    <string name="capture_notification_channel_desc">显示抓包服务运行状态</string>
+    <string name="capture_notification_title">ToolBox 网络抓包</string>
+    <string name="capture_notification_stop">停止</string>
 </resources>

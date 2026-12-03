@@ -35,9 +35,9 @@ open class JmQueryException(message: String) : Exception(message)
 class JmAlbumMissingException(jmId: String) :
     JmQueryException("未找到 JM 号 $jmId 对应的本子")
 
-/** 接口正常响应，但该章节不存在或没有图片。 */
+/** 接口正常响应，但该章节没有可用图片（常见于已下架或受限内容）。 */
 class JmChapterMissingException(photoId: String) :
-    JmQueryException("未找到 JM 号 $photoId 对应的章节")
+    JmQueryException("JM$photoId 暂无可预览的图片，可能已下架或无权访问")
 
 /** 章节中的一页图片。 */
 data class JmChapterPage(
