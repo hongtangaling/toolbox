@@ -5,6 +5,11 @@
     <!-- 磁力链预览等网络工具需要访问 whatslink.info 接口 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 局域网唤醒：组播扫描（SSDP/mDNS）与读取当前网络广播地址 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
     <!-- Android 9 及以下把章节图片保存到公共相册需要；Android 10+ 使用 MediaStore 无需权限 -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"

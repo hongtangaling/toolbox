@@ -6,6 +6,8 @@ import com.al.jmsearcher.tools.developer.JsonFormatterTool
 import com.al.jmsearcher.tools.network.capture.PacketCaptureTool
 import com.al.jmsearcher.tools.network.jm.JmQueryTool
 import com.al.jmsearcher.tools.network.magnet.MagnetPreviewTool
+import com.al.jmsearcher.tools.network.portscan.PortScanTool
+import com.al.jmsearcher.tools.network.wake.LanWakeTool
 import com.al.jmsearcher.tools.text.TextCounterTool
 
 /**
@@ -31,6 +33,8 @@ object ToolRegistry {
         MagnetPreviewTool,
         JmQueryTool,
         PacketCaptureTool,
+        LanWakeTool,
+        PortScanTool,
     )
 
     private val index: Map<String, Tool> = catalog.associateBy { it.metadata.id }
