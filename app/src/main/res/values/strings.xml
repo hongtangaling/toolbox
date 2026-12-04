@@ -24,4 +24,7 @@
     <string name="capture_notification_channel_desc">显示抓包服务运行状态</string>
     <string name="capture_notification_title">ToolBox 网络抓包</string>
     <string name="capture_notification_stop">停止</string>
+    <string name="lan_proxy_notification_channel">内网代理抓包</string>
+    <string name="lan_proxy_notification_channel_desc">显示局域网 HTTP 代理运行状态</string>
+    <string name="lan_proxy_notification_title">ToolBox 内网代理抓包</string>
 </resources>

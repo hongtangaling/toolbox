@@ -38,8 +38,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ClearAll
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
@@ -59,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,12 +99,13 @@ object PacketCaptureTool : Tool {
     override val metadata = ToolMetadata(
         id = "packet-capture",
         name = "网络抓包",
-        description = "免 Root 捕获设备正在运行的网络连接",
+        description = "免 Root 捕获本机或内网设备的网络连接",
         category = ToolCategory.NETWORK,
         icon = Icons.Outlined.Radar,
         keywords = listOf(
             "capture", "packet", "tcp", "udp", "vpn", "sni", "dns", "quic",
-            "抓包", "网络", "连接", "协议", "流量", "免root", "免 Root",
+            "proxy", "lan", "抓包", "网络", "连接", "协议", "流量", "免root", "免 Root",
+            "内网", "局域网", "代理",
         ),
     )
 
@@ -120,7 +124,16 @@ object PacketCaptureTool : Tool {
         var mitmBusy by remember { mutableStateOf(false) }
         var mitmMessage by remember { mutableStateOf<String?>(null) }
         var showMitmConfirm by remember { mutableStateOf(false) }
+        var mode by rememberSaveable { mutableStateOf(CaptureMode.LOCAL) }
         val scope = rememberCoroutineScope()
+        val busy = state is CaptureState.Starting || state is CaptureState.Stopping
+        val active = state is CaptureState.Running || state is CaptureState.Starting
+
+        fun switchMode(next: CaptureMode) {
+            if (mode == next || busy || state is CaptureState.Running) return
+            mode = next
+            if (state !is CaptureState.Idle) CaptureRepository.markIdle()
+        }
 
         LaunchedEffect(rootStatus) {
             if (rootStatus is RootAccess.Status.Granted) {
@@ -181,6 +194,11 @@ object PacketCaptureTool : Tool {
             }
         }
 
+        fun requestStartProxy() {
+            requestNotificationPermission(context, notificationLauncher)
+            LanProxyService.start(context)
+        }
+
         val filtered = remember(flows, filter, resourceFilter) {
             flows.filter { filter.matches(it) && resourceFilter.matches(it) }
         }
@@ -193,33 +211,55 @@ object PacketCaptureTool : Tool {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                ControlCard(
-                    state = state,
-                    flowCount = flows.size,
-                    totalSent = totalSent,
-                    totalReceived = totalReceived,
-                    onStart = ::requestStart,
-                    onStop = { PacketCaptureService.stop(context) },
-                    onClear = CaptureRepository::clear,
+                ModeSelector(
+                    mode = mode,
+                    enabled = !active && !busy,
+                    onSelect = ::switchMode,
                 )
             }
 
-            item {
-                RootCard(
-                    status = rootStatus,
-                    mitmEnabled = mitmEnabled,
-                    caInstalled = caInstalled,
-                    mitmBusy = mitmBusy,
-                    mitmMessage = mitmMessage,
-                    onCheck = {
-                        if (rootStatus !is RootAccess.Status.Checking) {
-                            rootStatus = RootAccess.Status.Checking
-                            scope.launch { rootStatus = RootAccess.check() }
-                        }
-                    },
-                    onEnableMitm = { showMitmConfirm = true },
-                    onDisableMitm = ::disableMitm,
-                )
+            if (mode == CaptureMode.LOCAL) {
+                item {
+                    ControlCard(
+                        state = state,
+                        flowCount = flows.size,
+                        totalSent = totalSent,
+                        totalReceived = totalReceived,
+                        onStart = ::requestStart,
+                        onStop = { PacketCaptureService.stop(context) },
+                        onClear = CaptureRepository::clear,
+                    )
+                }
+
+                item {
+                    RootCard(
+                        status = rootStatus,
+                        mitmEnabled = mitmEnabled,
+                        caInstalled = caInstalled,
+                        mitmBusy = mitmBusy,
+                        mitmMessage = mitmMessage,
+                        onCheck = {
+                            if (rootStatus !is RootAccess.Status.Checking) {
+                                rootStatus = RootAccess.Status.Checking
+                                scope.launch { rootStatus = RootAccess.check() }
+                            }
+                        },
+                        onEnableMitm = { showMitmConfirm = true },
+                        onDisableMitm = ::disableMitm,
+                    )
+                }
+            } else {
+                item {
+                    LanProxyCard(
+                        state = state,
+                        flowCount = flows.size,
+                        totalSent = totalSent,
+                        totalReceived = totalReceived,
+                        onStart = ::requestStartProxy,
+                        onStop = { LanProxyService.stop(context) },
+                        onClear = CaptureRepository::clear,
+                    )
+                }
             }
 
             item {
@@ -242,7 +282,11 @@ object PacketCaptureTool : Tool {
 
             if (filtered.isEmpty()) {
                 item {
-                    EmptyHint(state = state, hasFlows = flows.isNotEmpty())
+                    EmptyHint(
+                        state = state,
+                        hasFlows = flows.isNotEmpty(),
+                        lanMode = mode == CaptureMode.LAN_PROXY,
+                    )
                 }
             } else {
                 items(filtered, key = { it.id }) { flow ->
@@ -251,7 +295,7 @@ object PacketCaptureTool : Tool {
             }
 
             item {
-                LimitationCard()
+                LimitationCard(mode)
             }
         }
 
@@ -305,6 +349,204 @@ private fun requestNotificationPermission(
         return
     }
     launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+}
+
+@Composable
+private fun ModeSelector(
+    mode: CaptureMode,
+    enabled: Boolean,
+    onSelect: (CaptureMode) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(
+            selected = mode == CaptureMode.LOCAL,
+            onClick = { onSelect(CaptureMode.LOCAL) },
+            enabled = enabled,
+            label = { Text("本机设备（VPN）") },
+        )
+        FilterChip(
+            selected = mode == CaptureMode.LAN_PROXY,
+            onClick = { onSelect(CaptureMode.LAN_PROXY) },
+            enabled = enabled,
+            label = { Text("内网设备（代理）") },
+        )
+    }
+}
+
+@Composable
+private fun LanProxyCard(
+    state: CaptureState,
+    flowCount: Int,
+    totalSent: Long,
+    totalReceived: Long,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val running = state is CaptureState.Running || state is CaptureState.Starting
+    val busy = state is CaptureState.Starting || state is CaptureState.Stopping
+    val addresses = remember { lanIpv4Addresses() }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(stateDotColor(state), RoundedCornerShape(50)),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = lanStateTitle(state),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = lanStateDetail(state),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (busy) {
+                    Spacer(Modifier.weight(1f))
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                }
+            }
+
+            if (state is CaptureState.Error) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(text = state.message, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            Text(
+                text = "代理地址",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (addresses.isEmpty()) {
+                Text(
+                    text = "未检测到局域网 IPv4 地址：请先连接 Wi-Fi 或开启热点。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else {
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        addresses.forEach { address ->
+                            Text(
+                                text = "$address:${LanProxyServer.DEFAULT_PORT}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "在被抓设备的 Wi-Fi 设置中添加“手动代理”：主机填上面的 IP，" +
+                    "端口填 ${LanProxyServer.DEFAULT_PORT}；保存后打开网页或 App 即可看到请求。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "HTTPS 限制：只能看到目标域名（SNI）、端口和流量大小，" +
+                            "看不到请求/响应正文。解密需要目标设备信任代理的 CA 并由代理端做中间人，" +
+                            "本模式未实现，手机已 Root 也不会改变这一点。",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (running) {
+                    OutlinedButton(onClick = onStop) {
+                        Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("关闭代理")
+                    }
+                } else {
+                    Button(onClick = onStart, enabled = state !is CaptureState.Stopping) {
+                        Icon(Icons.Outlined.Router, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (state is CaptureState.Error) "重新开启" else "开启代理")
+                    }
+                }
+                OutlinedButton(onClick = onClear, enabled = flowCount > 0) {
+                    Icon(Icons.Outlined.ClearAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("清空")
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                StatItem("连接", "$flowCount 条")
+                StatItem("发送", formatBytes(totalSent))
+                StatItem("接收", formatBytes(totalReceived))
+            }
+
+            Text(
+                text = "只接受 10/8、172.16/12、192.168/16 网段的客户端，避免成为公共代理。" +
+                    "请只在自有或获授权的设备上使用。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable
@@ -596,6 +838,11 @@ private fun StatItem(label: String, value: String) {
     }
 }
 
+private enum class CaptureMode {
+    LOCAL,
+    LAN_PROXY,
+}
+
 private enum class CaptureFilter(val label: String) {
     ALL("全部"),
     TLS("TLS"),
@@ -681,6 +928,15 @@ private fun FlowRow(flow: CaptureFlow, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (flow.protocol == "TLS" && flow.sentDecoded == null && flow.receivedDecoded == null) {
+                Text(
+                    text = "HTTPS 已加密：仅记录目标、SNI 与流量大小，无正文",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(
                     text = "↑ ${formatBytes(flow.bytesSent)}",
@@ -695,6 +951,15 @@ private fun FlowRow(flow: CaptureFlow, onClick: () -> Unit) {
                 if (flow.remoteAddress.isNotEmpty() && flow.remoteAddress != flow.host) {
                     Text(
                         text = "IP ${flow.remoteAddress}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (flow.clientAddress.isNotEmpty()) {
+                    Text(
+                        text = "来自 ${flow.clientAddress}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -730,7 +995,7 @@ private fun ProtocolBadge(protocol: String) {
 }
 
 @Composable
-private fun EmptyHint(state: CaptureState, hasFlows: Boolean) {
+private fun EmptyHint(state: CaptureState, hasFlows: Boolean, lanMode: Boolean) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -745,16 +1010,23 @@ private fun EmptyHint(state: CaptureState, hasFlows: Boolean) {
             Text(
                 text = when {
                     hasFlows -> "当前筛选条件下没有连接"
+                    state is CaptureState.Running && lanMode -> "正在等待代理请求…"
                     state is CaptureState.Running -> "正在等待网络请求…"
+                    lanMode -> "还没有代理请求"
                     else -> "还没有捕获到连接"
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                text = if (state is CaptureState.Running) {
-                    "可以在其他应用里打开网页或刷新内容，连接会实时出现。"
-                } else {
-                    "点击“开始抓包”并授权 VPN 后，设备上的 TCP/UDP 连接会显示在这里。"
+                text = when {
+                    state is CaptureState.Running && lanMode ->
+                        "在被授权设备的 Wi-Fi 设置里把代理指向手机，然后打开网页或刷新内容。"
+                    state is CaptureState.Running ->
+                        "可以在其他应用里打开网页或刷新内容，连接会实时出现。"
+                    lanMode ->
+                        "点击“开启代理”，再在被授权设备的 Wi-Fi 设置中配置 HTTP 代理。"
+                    else ->
+                        "点击“开始抓包”并授权 VPN 后，设备上的 TCP/UDP 连接会显示在这里。"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -764,7 +1036,8 @@ private fun EmptyHint(state: CaptureState, hasFlows: Boolean) {
 }
 
 @Composable
-private fun LimitationCard() {
+private fun LimitationCard(mode: CaptureMode) {
+    val lanMode = mode == CaptureMode.LAN_PROXY
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -792,21 +1065,37 @@ private fun LimitationCard() {
                 )
             }
             Text(
-                text = "基于系统 VpnService 接管设备 TCP/UDP 流量，无需 Root；" +
-                    "流量经本地 tun2socks 与 SOCKS5 转发，因此抓包期间所有应用都可能略有延迟。",
+                text = if (lanMode) {
+                    "手机在局域网监听 HTTP 代理（端口 ${LanProxyServer.DEFAULT_PORT}），" +
+                        "只有主动把 Wi-Fi 代理指向手机的设备才会出现；不会被动嗅探或劫持其他设备流量。"
+                } else {
+                    "基于系统 VpnService 接管本机 TCP/UDP 流量，无需 Root；" +
+                        "流量经本地 tun2socks 与 SOCKS5 转发，因此抓包期间所有应用都可能略有延迟。"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "可以查看：目标地址、SNI / HTTP Host、DNS 查询与应答（含解析结果）、" +
-                    "明文 HTTP 的请求/响应文本、流量大小，以及原始字节的十六进制预览。",
+                text = if (lanMode) {
+                    "可以查看：来源设备 IP、明文 HTTP 的请求/响应、CONNECT 隧道的目标与 SNI、" +
+                        "流量大小及原始字节预览。"
+                } else {
+                    "可以查看：目标地址、SNI / HTTP Host、DNS 查询与应答（含解析结果）、" +
+                        "明文 HTTP 的请求/响应文本、流量大小，以及原始字节的十六进制预览。"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "无法查看：未启用 Root 解密时的 TLS / QUIC 明文正文、ICMP 等非 TCP/UDP 协议；" +
-                    "启用后 443/TCP 可解密，但证书固定、QUIC、HTTP/2 及私有协议仍可能失败，" +
-                    "也无法可靠地把连接归属到具体应用。",
+                text = if (lanMode) {
+                    "无法查看：HTTPS 正文（只记录 CONNECT 目标、SNI 与流量大小，" +
+                        "手机已 Root 也不解密）、不遵守系统代理的应用、QUIC/UDP 以及局域网内的被动流量；" +
+                        "手机与目标设备必须处于同一网段。"
+                } else {
+                    "无法查看：未启用 Root 解密时的 TLS / QUIC 明文正文、ICMP 等非 TCP/UDP 协议；" +
+                        "启用后 443/TCP 可解密，但证书固定、QUIC、HTTP/2 及私有协议仍可能失败，" +
+                        "也无法可靠地把连接归属到具体应用。"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -825,6 +1114,9 @@ private fun FlowDetailDialog(
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
 ) {
+    val tlsMetadataOnly = flow.protocol == "TLS" &&
+        flow.sentDecoded == null &&
+        flow.receivedDecoded == null
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -854,6 +1146,9 @@ private fun FlowDetailDialog(
                     fontFamily = FontFamily.Monospace,
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (flow.clientAddress.isNotEmpty()) {
+                    DetailLine("来源设备", flow.clientAddress)
+                }
                 DetailLine("解析地址", flow.remoteAddress.ifEmpty { "—" })
                 DetailLine("SNI / 域名", flow.serverName.ifEmpty { "—" })
                 DetailLine("开始时间", formatDateTime(flow.startedAt))
@@ -864,6 +1159,35 @@ private fun FlowDetailDialog(
                 )
                 DetailLine("发送", formatBytes(flow.bytesSent))
                 DetailLine("接收", formatBytes(flow.bytesReceived))
+                if (tlsMetadataOnly) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (flow.clientAddress.isNotEmpty()) {
+                                    "HTTPS 正文未解密：内网代理只转发 CONNECT 隧道，" +
+                                        "仅记录目标、SNI、流量大小和密文字节，不会为其他设备安装证书。"
+                                } else {
+                                    "HTTPS 正文未解密：仅记录目标、SNI、流量大小和密文字节；" +
+                                        "未启用 Root HTTPS 解密，或应用使用了证书固定。"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
                 flow.sentDecoded?.let { TextBlock("客户端 → 服务端（已解码）", it) }
                 flow.receivedImage?.let { ImageBlock("服务端 → 客户端（图片预览）", it) }
                 flow.receivedDecoded?.let { TextBlock("服务端 → 客户端（已解码）", it) }
@@ -989,6 +1313,27 @@ private fun HexBlock(title: String, hex: String) {
     }
 }
 
+private fun lanStateTitle(state: CaptureState): String = when (state) {
+    CaptureState.Idle -> "代理未开启"
+    CaptureState.Starting -> "正在开启代理"
+    CaptureState.Running -> "代理运行中"
+    CaptureState.Stopping -> "正在关闭代理"
+    is CaptureState.Error -> "代理启动失败"
+}
+
+private fun lanStateDetail(state: CaptureState): String = when (state) {
+    CaptureState.Idle ->
+        "开启后，把其他设备的 Wi-Fi 代理指向本机即可抓取请求"
+    CaptureState.Starting ->
+        "正在绑定 0.0.0.0:${LanProxyServer.DEFAULT_PORT}…"
+    CaptureState.Running ->
+        "已监听局域网，等待被授权设备连接"
+    CaptureState.Stopping ->
+        "正在关闭代理并断开连接…"
+    is CaptureState.Error ->
+        "请检查 ${LanProxyServer.DEFAULT_PORT} 端口是否被占用，或换一个网络重试"
+}
+
 private fun stateTitle(state: CaptureState): String = when (state) {
     CaptureState.Idle -> "未开始"
     CaptureState.Starting -> "正在启动"
@@ -1044,6 +1389,7 @@ private fun formatDuration(millis: Long): String {
 
 private fun CaptureFlow.toClipboardText(): String = buildString {
     appendLine("协议: $protocol (${transport.label})")
+    if (clientAddress.isNotEmpty()) appendLine("来源设备: $clientAddress")
     appendLine("目标: $host:$port")
     appendLine("解析地址: $remoteAddress")
     appendLine("SNI / Host: $serverName")

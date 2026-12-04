@@ -52,6 +52,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Capture and display local network flow metadata" />
         </service>
+
+        <service
+            android:name=".tools.network.capture.LanProxyService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="LAN HTTP proxy capture for authorized devices" />
+        </service>
     </application>
 
 </manifest>

@@ -10,6 +10,8 @@ enum class CaptureTransport(val label: String) {
 data class CaptureFlow(
     val id: String,
     val transport: CaptureTransport,
+    /** 内网代理模式下发起请求的客户端 IP；本机 VPN 抓包为空。 */
+    val clientAddress: String = "",
     /** 目标域名或 IP。 */
     val host: String,
     val port: Int,

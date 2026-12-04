@@ -87,6 +87,26 @@ object CaptureRepository {
         flow
     }
 
+    /** 内网代理转发的连接，额外记录发起请求的局域网设备地址。 */
+    internal fun newProxyTcpFlow(
+        clientAddress: String,
+        host: String,
+        port: Int,
+    ): FlowBuilder = synchronized(lock) {
+        val id = "proxy-${counter.incrementAndGet()}"
+        val flow = FlowBuilder(
+            id = id,
+            transport = CaptureTransport.TCP,
+            host = host,
+            port = port,
+            remoteAddress = host,
+            clientAddress = clientAddress,
+        )
+        builders[id] = flow
+        evictIfNeeded()
+        flow
+    }
+
     internal fun udpFlow(host: String, port: Int, remoteAddress: String): FlowBuilder = synchronized(lock) {
         val key = "udp-${remoteAddress.lowercase()}:$port"
         builders[key]?.let { return@synchronized it }
@@ -126,6 +146,7 @@ internal class FlowBuilder(
     val host: String,
     val port: Int,
     @Volatile var remoteAddress: String,
+    private val clientAddress: String = "",
 ) {
     private val sentSniff = ByteArrayOutputStream()
     private val receivedSniff = ByteArrayOutputStream()
@@ -260,6 +281,7 @@ internal class FlowBuilder(
         CaptureFlow(
             id = id,
             transport = transport,
+            clientAddress = clientAddress,
             host = host,
             port = port,
             remoteAddress = remoteAddress,
