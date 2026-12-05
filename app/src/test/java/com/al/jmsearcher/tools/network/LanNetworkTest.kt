@@ -30,6 +30,16 @@ class LanNetworkTest {
     }
 
     @Test
+    fun `Tailscale 共享地址空间被允许`() {
+        listOf("100.64.0.1", "100.100.100.100", "100.127.255.254").forEach { text ->
+            assertTrue(text, isAllowedShareClient(InetAddress.getByName(text), false))
+        }
+        listOf("100.63.255.255", "100.128.0.1", "8.8.8.8").forEach { text ->
+            assertFalse(text, isAllowedShareClient(InetAddress.getByName(text), true))
+        }
+    }
+
+    @Test
     fun `公网 IPv4 与链路本地 IPv6 被拒绝`() {
         listOf("8.8.8.8", "1.1.1.1", "fe80::1").forEach { text ->
             assertFalse(text, isAllowedShareClient(InetAddress.getByName(text), true))

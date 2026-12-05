@@ -8,18 +8,27 @@ import java.net.NetworkInterface
 /**
  * 列出手机当前可用于局域网访问的 IPv4 地址。
  *
- * 排除 TUN / 蜂窝接口，避免把 VPN 地址或运营商内网地址当成入口。
+ * 排除 TUN / 蜂窝接口，避免把 VPN 地址或运营商内网地址当成入口；
+ * 例外是 TUN 接口上的 100.64/10（Tailscale 等虚拟局域网），这类地址在
+ * 安装了同一虚拟局域网的设备之间是可达的，可以用来跨网络传文件。
  */
 internal fun lanIpv4Addresses(): List<String> = runCatching {
     NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         .filter { it.isUp && !it.isLoopback }
         .filterNot { network ->
             val name = network.name.orEmpty()
-            name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet")
+            when {
+                name.startsWith("ppp") || name.startsWith("rmnet") -> true
+                name.startsWith("tun") -> network.inetAddresses.toList()
+                    .none { it is Inet4Address && it.isSharedAddressSpace() }
+                else -> false
+            }
         }
         .flatMap { it.inetAddresses.toList() }
         .filterIsInstance<Inet4Address>()
-        .filter { it.isSiteLocalAddress }
+        .filter { it.isSiteLocalAddress || it.isSharedAddressSpace() }
+        // 普通局域网地址排在虚拟局域网（100.64/10）前面，二维码默认用前者。
+        .sortedBy { if (it.isSiteLocalAddress) 0 else 1 }
         .mapNotNull { it.hostAddress }
         .filter { it.isNotBlank() }
         .distinct()
@@ -66,9 +75,12 @@ private fun Inet6Address.isGlobalIpv6(): Boolean {
 
 /**
  * 分享服务允许的客户端：
- * - 回环与私有网段（IPv4 10/8、172.16/12、192.168/16；IPv6 ULA/site-local）始终允许；
+ * - 回环与私有网段（IPv4 10/8、172.16/12、192.168/16、100.64/10；
+ *   IPv6 ULA/site-local）始终允许；
  * - 全局 IPv6 仅在公网 IPv6 分享模式下允许；
  * - 全局 IPv4、链路本地 IPv6、组播地址一律拒绝。
+ *
+ * 100.64/10 是共享地址空间，常用于 Tailscale 等虚拟局域网，不属于公网单播。
  */
 internal fun isAllowedShareClient(
     address: InetAddress,
@@ -77,11 +89,14 @@ internal fun isAllowedShareClient(
     if (address.isLoopbackAddress) return true
     if (address.isAnyLocalAddress || address.isMulticastAddress) return false
     return when (address) {
-        is Inet4Address -> address.isSiteLocalAddress
+        is Inet4Address -> address.isSiteLocalAddress || address.isSharedAddressSpace()
         is Inet6Address -> {
             val bytes = address.address
             when {
-                isIpv4MappedIpv6(bytes) -> isPrivateIpv4(bytes.copyOfRange(12, 16))
+                isIpv4MappedIpv6(bytes) -> {
+                    val ipv4 = bytes.copyOfRange(12, 16)
+                    isPrivateIpv4(ipv4) || isSharedAddressSpaceIpv4(ipv4)
+                }
                 address.isLinkLocalAddress -> false
                 isUniqueLocalIpv6(bytes) || address.isSiteLocalAddress -> true
                 else -> allowGlobalIpv6 && isGlobalIpv6(bytes)
@@ -106,3 +121,12 @@ private fun isPrivateIpv4(bytes: ByteArray): Boolean {
         (first == 192 && second == 168) ||
         first == 127
 }
+
+/** 判断 IPv4 是否属于 100.64.0.0/10（Tailscale 等共享地址空间）。 */
+private fun isSharedAddressSpaceIpv4(bytes: ByteArray): Boolean =
+    bytes.size == 4 &&
+        (bytes[0].toInt() and 0xFF) == 100 &&
+        (bytes[1].toInt() and 0xC0) == 0x40
+
+private fun Inet4Address.isSharedAddressSpace(): Boolean =
+    isSharedAddressSpaceIpv4(address)

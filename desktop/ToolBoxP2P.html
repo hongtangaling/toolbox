@@ -283,6 +283,17 @@ function sanitizeName(raw) {
   return stem.slice(0, Math.max(1, 120 - extension.length)) + extension;
 }
 
+function summarizeCandidates(sdp) {
+  const counts = new Map();
+  String(sdp || "").split(/\r?\n/).forEach((line) => {
+    if (!line.startsWith("a=candidate:")) return;
+    const type = line.split(" typ ")[1]?.split(" ")[0] || "unknown";
+    counts.set(type, (counts.get(type) || 0) + 1);
+  });
+  if (counts.size === 0) return "无";
+  return Array.from(counts, ([type, count]) => type + " " + count).join("、");
+}
+
 /* ---------- Base64URL / 配对码 ---------- */
 
 function base64UrlEncode(bytes) {
@@ -469,6 +480,8 @@ class P2pPeer {
     this.role = role;
     this.h = handlers || {};
     this.closed = false;
+    this.everConnected = false;
+    this.localCandidateCounts = new Map();
     this.gatheringDone = false;
     this.gatherResolve = null;
     this.quietTimer = null;
@@ -488,9 +501,19 @@ class P2pPeer {
     });
 
     this.pc.onicecandidate = (event) => {
-      if (!event.candidate) return;
+      if (!event.candidate) {
+        this.h.onLog?.("本机候选汇总：" + this.candidateSummary());
+        return;
+      }
+      this.recordCandidate(event.candidate.candidate);
       this.h.onLog?.("本机候选：" + event.candidate.candidate);
       this.scheduleQuiet();
+    };
+    this.pc.onicecandidateerror = (event) => {
+      this.h.onLog?.(
+        "STUN 错误：" + (event.url || "未知服务器") + " " +
+        (event.errorText || event.errorCode || "未知错误"),
+      );
     };
     this.pc.onicegatheringstatechange = () => {
       this.h.onLog?.("ICE 收集状态：" + this.pc.iceGatheringState);
@@ -500,17 +523,19 @@ class P2pPeer {
       const state = this.pc.iceConnectionState;
       this.h.onLog?.("ICE 连接状态：" + state);
       if (state === "failed" && !this.closed) {
-        this.h.onError?.(
-          "P2P 打洞失败：双方网络可能是对称 NAT、防火墙禁止 UDP，" +
-          "或当前网络不允许点对点连接。可换一个网络后重试。",
-        );
+        this.h.onLog?.("ICE 连接失败，本机候选：" + this.candidateSummary());
       }
     };
     this.pc.onconnectionstatechange = () => {
       const state = this.pc.connectionState;
       this.h.onLog?.("PeerConnection 状态：" + state);
+      if (state === "connected") this.everConnected = true;
       if (state === "failed" && !this.closed) {
-        this.h.onError?.("P2P 连接失败，可能是网络中途切换或对端离线。");
+        this.h.onError?.(this.everConnected
+          ? "P2P 连接中断，可能是网络切换或对端离线。"
+          : "P2P 打洞失败：双方网络可能都是对称 NAT / 运营商 CGNAT，或防火墙禁止 UDP，" +
+            "当前网络无法点对点直连。可换到同一 Wi-Fi、开手机热点，" +
+            "或先用 Tailscale 等工具组成虚拟局域网再重试。");
       }
       if (state === "closed" && !this.closed) {
         this.h.onClosed?.("连接已关闭");
@@ -526,6 +551,7 @@ class P2pPeer {
     this.dc = channel;
     channel.binaryType = "arraybuffer";
     channel.onopen = () => {
+      this.everConnected = true;
       this.h.onLog?.("数据通道已打开");
       this.h.onOpen?.();
     };
@@ -536,6 +562,16 @@ class P2pPeer {
       this.h.onError?.("数据通道错误：" + (event.message || "未知错误"));
     };
     channel.onmessage = (event) => this.onMessage(event);
+  }
+
+  recordCandidate(sdp) {
+    const type = String(sdp).split(" typ ")[1]?.split(" ")[0] || "unknown";
+    this.localCandidateCounts.set(type, (this.localCandidateCounts.get(type) || 0) + 1);
+  }
+
+  candidateSummary() {
+    if (this.localCandidateCounts.size === 0) return "无";
+    return Array.from(this.localCandidateCounts, ([type, count]) => type + " " + count).join("、");
   }
 
   scheduleQuiet() {
@@ -574,6 +610,7 @@ class P2pPeer {
   async acceptOffer(payload) {
     const signal = await decodeSignal(payload);
     if (signal.k !== "offer") throw new Error("这是应答码，请粘贴对方的邀请码");
+    this.h.onLog?.("远端候选：" + summarizeCandidates(signal.sdp));
     await this.pc.setRemoteDescription({ type: "offer", sdp: signal.sdp });
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
@@ -584,6 +621,7 @@ class P2pPeer {
   async acceptAnswer(payload) {
     const signal = await decodeSignal(payload);
     if (signal.k !== "answer") throw new Error("这是邀请码，请粘贴对方的应答码");
+    this.h.onLog?.("远端候选：" + summarizeCandidates(signal.sdp));
     await this.pc.setRemoteDescription({ type: "answer", sdp: signal.sdp });
   }
 

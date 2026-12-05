@@ -664,8 +664,8 @@ private fun NotesCard(mode: ShareMode) {
             }
             when (mode) {
                 ShareMode.LAN -> {
-                    NoteLine("接收设备与手机必须处于同一局域网；热点、路由器 AP 隔离会阻止访问。")
-                    NoteLine("只接受 10/8、172.16/12、192.168/16 网段的客户端，公网地址会被直接断开。")
+                    NoteLine("接收设备与手机必须处于同一局域网或虚拟局域网（如 Tailscale）；热点、路由器 AP 隔离会阻止访问。")
+                    NoteLine("只接受 10/8、172.16/12、192.168/16、100.64/10（Tailscale 等）网段的客户端，公网地址会被直接断开。")
                     NoteLine("大文件按 HTTP Range 流式传输，支持浏览器断点/分段下载；未知大小的文件下载到连接结束为止。")
                     NoteLine("只提供下载，不提供上传；HTTP 明文传输，同网段设备可能看到内容。")
                 }
