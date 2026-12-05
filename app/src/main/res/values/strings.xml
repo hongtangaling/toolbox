@@ -34,4 +34,10 @@
     <string name="p2p_transfer_notification_channel_desc">显示点对点文件传输的运行状态</string>
     <string name="p2p_transfer_notification_title">ToolBox P2P 文件传输</string>
     <string name="p2p_transfer_notification_text">WebRTC 点对点传输进行中</string>
+
+    <!-- 远程控屏 -->
+    <string name="remote_control_notification_channel">远程控屏</string>
+    <string name="remote_control_notification_channel_desc">显示屏幕共享与远程操作服务的运行状态</string>
+    <string name="remote_control_notification_title">ToolBox 远程控屏</string>
+    <string name="remote_control_accessibility_description">仅在远程控屏会话期间执行点击、滑动和返回/主页手势；不读取屏幕文字，不记录输入内容。</string>
 </resources>

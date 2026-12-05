@@ -24,6 +24,7 @@
     <!-- 网络抓包：前台 VPN 服务与状态栏通知 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
@@ -84,6 +85,26 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Peer-to-peer file transfer over a WebRTC data channel" />
+        </service>
+
+        <!-- 远程控屏：录屏前台服务 -->
+        <service
+            android:name=".tools.device.remote.RemoteControlService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- 远程控屏：手势注入无障碍服务，必须由用户在系统设置中手动开启 -->
+        <service
+            android:name=".tools.device.remote.RemoteControlAccessibilityService"
+            android:exported="true"
+            android:label="@string/remote_control_notification_title"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/remote_control_accessibility" />
         </service>
     </application>
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  远程控屏无障碍服务配置。
+  - canPerformGestures：允许 dispatchGesture 注入点击/滑动；
+  - canRetrieveWindowContent=false：不读取窗口文字与控件树；
+  - isAccessibilityTool 不设置为 true：这是远程控制工具，不应冒充无障碍辅助工具。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFlags="flagDefault"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/remote_control_accessibility_description" />

@@ -3,6 +3,7 @@ package com.al.jmsearcher.core.tool
 import com.al.jmsearcher.tools.codec.Base64Tool
 import com.al.jmsearcher.tools.codec.UrlCodecTool
 import com.al.jmsearcher.tools.developer.JsonFormatterTool
+import com.al.jmsearcher.tools.device.remote.RemoteControlTool
 import com.al.jmsearcher.tools.network.capture.PacketCaptureTool
 import com.al.jmsearcher.tools.network.fileshare.LanFileShareTool
 import com.al.jmsearcher.tools.network.jm.JmQueryTool
@@ -37,6 +38,8 @@ object ToolRegistry {
         LanWakeTool,
         PortScanTool,
         LanFileShareTool,
+        // 设备
+        RemoteControlTool,
     )
 
     private val index: Map<String, Tool> = catalog.associateBy { it.metadata.id }
