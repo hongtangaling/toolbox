@@ -3,10 +3,12 @@ package com.al.jmsearcher.tools.network.fileshare
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.io.FileInputStream
+import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -101,7 +103,46 @@ class LanFileShareServerTest {
         }
     }
 
-    private fun createServer(): LanFileShareServer {
+    @Test
+    fun `IPv6 地址生成带方括号的链接`() {
+        assertEquals(
+            "http://[2408:8207:1234:5678::1]:8088/t/ab12cd34/",
+            buildShareUrl("2408:8207:1234:5678::1", 8088, "ab12cd34"),
+        )
+    }
+
+    @Test
+    fun `IPv4 地址链接格式保持不变`() {
+        assertEquals(
+            "http://192.168.1.10:8088/t/ab12cd34/",
+            buildShareUrl("192.168.1.10", 8088, "ab12cd34"),
+        )
+    }
+
+    @Test
+    fun `IPv6 回环客户端可以访问`() {
+        server?.close()
+        server = null
+        val loopback = runCatching { InetAddress.getByName("::1") }.getOrNull()
+        assumeTrue("当前环境不支持 IPv6", loopback != null)
+        val ipv6Server = runCatching {
+            createServer(bindAddress = "::1", allowGlobalIpv6 = true)
+        }.getOrNull()
+        assumeTrue("IPv6 回环绑定失败", ipv6Server != null)
+        server = ipv6Server!!.also { it.start() }
+
+        val response = request(
+            "GET /t/token123/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            loopback!!,
+        )
+        assertTrue(response.head.startsWith("HTTP/1.1 200"))
+        assertTrue(String(response.body, Charsets.UTF_8).contains("测试 文件.txt"))
+    }
+
+    private fun createServer(
+        bindAddress: String = "127.0.0.1",
+        allowGlobalIpv6: Boolean = false,
+    ): LanFileShareServer {
         val shareFile = ShareFile(
             id = 1,
             uri = "test://file",
@@ -113,15 +154,19 @@ class LanFileShareServerTest {
         return LanFileShareServer(
             files = listOf(shareFile),
             token = "token123",
-            bindAddress = "127.0.0.1",
+            bindAddress = bindAddress,
             port = 0,
+            allowGlobalIpv6 = allowGlobalIpv6,
             onDownload = { downloads.incrementAndGet() },
         )
     }
 
-    private fun request(raw: String): Response {
+    private fun request(
+        raw: String,
+        address: InetAddress = InetAddress.getByName("127.0.0.1"),
+    ): Response {
         val active = server ?: error("服务器未启动")
-        Socket("127.0.0.1", active.localPort).use { socket ->
+        Socket(address, active.localPort).use { socket ->
             socket.soTimeout = 5_000
             socket.getOutputStream().apply {
                 write(raw.toByteArray(Charsets.ISO_8859_1))

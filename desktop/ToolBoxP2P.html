@@ -1,0 +1,1287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ToolBox P2P 文件直传</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f6f8;
+    --card: #ffffff;
+    --text: #1b1c1e;
+    --muted: #5d6067;
+    --line: #d9dce2;
+    --primary: #2f6f5f;
+    --primary-strong: #24594c;
+    --danger: #a53a31;
+    --ok: #2f6f5f;
+    --wait: #8a6a1f;
+    --shadow: 0 10px 30px rgba(20, 30, 40, 0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121417;
+      --card: #1c1f23;
+      --text: #e8eaed;
+      --muted: #a9adb5;
+      --line: #333840;
+      --primary: #71d2b8;
+      --primary-strong: #8ee5cd;
+      --danger: #ffb4ab;
+      --ok: #71d2b8;
+      --wait: #e7c06a;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px 16px 60px;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  }
+  main { width: min(880px, 100%); margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: .5px; }
+  h2 { margin: 0; font-size: 19px; }
+  h3 { margin: 18px 0 8px; font-size: 15px; }
+  .sub { margin: 0 0 22px; color: var(--muted); }
+  .card {
+    margin-bottom: 16px;
+    padding: 20px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: var(--shadow);
+  }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  button {
+    padding: 11px 18px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+    transition: background .15s, border-color .15s, opacity .15s;
+  }
+  button:hover:not(:disabled) { border-color: var(--primary); }
+  button.primary {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: #06201a;
+    font-weight: 600;
+  }
+  button.primary:hover:not(:disabled) { background: var(--primary-strong); border-color: var(--primary-strong); }
+  button.link { padding: 4px 2px; border: 0; color: var(--primary); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  textarea {
+    width: 100%;
+    margin: 8px 0 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.5 Consolas, "Cascadia Mono", monospace;
+    resize: vertical;
+  }
+  .drop {
+    margin-top: 14px;
+    padding: 18px;
+    border: 2px dashed var(--line);
+    border-radius: 14px;
+    text-align: center;
+    transition: border-color .15s, background .15s;
+  }
+  .drop.dragging { border-color: var(--primary); background: rgba(127, 200, 180, .12); }
+  .drop p { margin: 4px 0; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .file-list { list-style: none; margin: 10px 0 0; padding: 0; }
+  .file-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 0;
+    border-top: 1px solid var(--line);
+    text-align: left;
+  }
+  .file-list li:first-child { border-top: 0; }
+  .file-list .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-list .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .status-line { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+  .dot.wait { background: var(--wait); }
+  .dot.ok { background: var(--ok); }
+  .dot.error { background: var(--danger); }
+  .dot.busy { background: var(--primary); animation: pulse 1.1s infinite alternate; }
+  @keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
+  progress { width: 100%; height: 10px; margin-top: 14px; accent-color: var(--primary); }
+  .progress-label { margin-top: 6px; color: var(--muted); font-size: 12px; }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  pre.detail {
+    max-height: 220px;
+    overflow: auto;
+    margin: 8px 0 0;
+    padding: 10px;
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--muted);
+    font: 12px/1.45 Consolas, "Cascadia Mono", monospace;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .banner {
+    margin-top: 16px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(165, 58, 49, .1);
+    color: var(--danger);
+    font-size: 13px;
+  }
+  .hint { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ToolBox P2P 文件直传</h1>
+  <p class="sub">
+    和手机上的 ToolBox「P2P 直连」互通，文件通过 WebRTC 加密通道直传，不经过中转服务器。
+    电脑 ↔ 手机、电脑 ↔ 电脑都可以用；异地时通过微信/QQ 互发配对码。
+  </p>
+
+  <section id="rolePanel" class="card">
+    <h2>选择本次传输的角色</h2>
+    <div class="row" style="margin-top: 14px;">
+      <button id="chooseSender" class="primary">发送文件</button>
+      <button id="chooseReceiver">接收文件</button>
+    </div>
+    <p class="hint">
+      同一个网页可以开两个窗口做电脑↔电脑：一个选发送，一个选接收，交换配对码即可。
+      对称 NAT、模拟器或部分 5G 网络可能打洞失败；建议先用同一 Wi-Fi 下的两台真机验证。
+    </p>
+  </section>
+
+  <section id="senderPanel" class="card hidden">
+    <div class="panel-head">
+      <h2>发送文件</h2>
+      <button class="link" data-reset>重新开始</button>
+    </div>
+    <div id="dropZone" class="drop">
+      <input id="fileInput" type="file" multiple hidden />
+      <p>把文件拖到这里，或 <button id="pickFiles" class="link">选择文件</button></p>
+      <p id="fileSummary" class="muted">尚未选择文件</p>
+      <ul id="fileList" class="file-list"></ul>
+    </div>
+    <div class="row" style="margin-top: 14px;">
+      <button id="createOffer" class="primary" disabled>生成邀请码</button>
+    </div>
+    <div id="offerBlock" class="hidden">
+      <h3>1. 把邀请码发给对方</h3>
+      <textarea id="offerText" rows="6" readonly></textarea>
+      <div class="row"><button id="copyOffer" class="primary">复制邀请码</button></div>
+      <h3>2. 粘贴对方发回的应答码</h3>
+      <textarea id="answerInput" rows="4" placeholder="把对方发来的整条消息粘贴到这里"></textarea>
+      <div class="row"><button id="pasteAnswer" class="primary">粘贴并建立连接</button></div>
+    </div>
+  </section>
+
+  <section id="receiverPanel" class="card hidden">
+    <div class="panel-head">
+      <h2>接收文件</h2>
+      <button class="link" data-reset>重新开始</button>
+    </div>
+    <h3>1. 粘贴对方的邀请码</h3>
+    <textarea id="offerInput" rows="4" placeholder="把对方发来的整条消息粘贴到这里"></textarea>
+    <div class="row"><button id="acceptOffer" class="primary">粘贴邀请码并生成应答码</button></div>
+    <div id="answerBlock" class="hidden">
+      <h3>2. 把应答码发回给对方</h3>
+      <textarea id="answerText" rows="6" readonly></textarea>
+      <div class="row"><button id="copyAnswer" class="primary">复制应答码</button></div>
+    </div>
+    <div id="receivedBlock" class="hidden">
+      <h3>接收到的文件</h3>
+      <ul id="receivedList" class="file-list"></ul>
+    </div>
+  </section>
+
+  <section id="statusCard" class="card hidden">
+    <div class="status-line">
+      <span id="statusDot" class="dot"></span>
+      <span id="statusText">未开始</span>
+    </div>
+    <progress id="progressBar" class="hidden"></progress>
+    <div id="progressLabel" class="progress-label hidden"></div>
+    <details>
+      <summary>连接日志</summary>
+      <pre id="detail" class="detail"></pre>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>使用说明与限制</h2>
+    <p class="hint">
+      1. 建议使用最新版 Chrome / Edge 打开本文件；需要浏览器支持 WebRTC 与
+      <code>deflate-raw</code> 压缩流。<br />
+      2. 异地传输：发送方生成邀请码发到微信/QQ，接收方粘贴后生成应答码发回，发送方再粘贴即可。<br />
+      3. 同一 Wi-Fi 下电脑 ↔ 手机如果连不上，可能是 Chrome 用 mDNS 隐藏了局域网 IP；
+      可用 <code>--disable-features=WebRtcHideLocalIpsWithMdns</code> 参数启动 Chrome 再试。<br />
+      4. 不提供 TURN 中转：对称 NAT（包括部分 5G 运营商网络和模拟器）无法打洞，只能换网络。<br />
+      5. 配对码等同于本次连接凭证，只发给可信设备；接收到的文件需要点「保存」才会落盘。
+    </p>
+    <div class="banner">本页面只在本地运行，不上传文件；但浏览器仍会向公共 STUN 服务器查询 NAT 地址。</div>
+  </section>
+
+  <pre id="selftest" class="detail hidden"></pre>
+</main>
+
+<script>
+"use strict";
+
+const PREFIX = "JMP2P1:";
+const TOKEN_RE = /JMP2P1:[A-Za-z0-9_-]+=*/;
+const CHUNK_SIZE = 16 * 1024;
+const MAX_BUFFERED = 1024 * 1024;
+const LABEL = "toolbox-file-transfer";
+const STUN_URLS = [
+  "stun:stun.l.google.com:19302",
+  "stun:stun1.l.google.com:19302",
+  "stun:stun.cloudflare.com:3478",
+];
+const QUIET_MS = 1200;
+const GATHER_TIMEOUT_MS = 8000;
+const ACK_TIMEOUT_MS = 120000;
+const MAX_FILES = 64;
+
+const $ = (id) => document.getElementById(id);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatSize(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return value + " B";
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + " KB";
+  if (value < 1024 * 1024 * 1024) return (value / 1024 / 1024).toFixed(1) + " MB";
+  return (value / 1024 / 1024 / 1024).toFixed(2) + " GB";
+}
+
+function sanitizeName(raw) {
+  let base = String(raw || "received.bin").split(/[\\/]/).pop();
+  base = base.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/[. ]+$/g, "").trim();
+  if (!base) return "received.bin";
+  if (base.length <= 120) return base;
+  const dot = base.lastIndexOf(".");
+  const extension = dot >= 0 && base.length - dot <= 12 ? base.slice(dot) : "";
+  const stem = extension ? base.slice(0, dot) : base;
+  return stem.slice(0, Math.max(1, 120 - extension.length)) + extension;
+}
+
+/* ---------- Base64URL / 配对码 ---------- */
+
+function base64UrlEncode(bytes) {
+  let binary = "";
+  const step = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += step) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + step));
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlDecode(text) {
+  let normalized = String(text).replace(/-/g, "+").replace(/_/g, "/");
+  while (normalized.length % 4) normalized += "=";
+  const binary = atob(normalized);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+async function compressText(text) {
+  const stream = new Blob([new TextEncoder().encode(text)])
+    .stream()
+    .pipeThrough(new CompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function decompressText(bytes) {
+  const stream = new Blob([bytes])
+    .stream()
+    .pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Response(stream).text();
+}
+
+async function encodeSignal(kind, sdp) {
+  const json = JSON.stringify({ v: 1, k: kind, sdp: sdp });
+  return PREFIX + base64UrlEncode(await compressText(json));
+}
+
+async function decodeSignal(text) {
+  const match = String(text || "").match(TOKEN_RE);
+  if (!match) throw new Error("没有找到以 JMP2P1: 开头的配对码");
+  let json;
+  try {
+    const bytes = base64UrlDecode(match[0].slice(PREFIX.length));
+    json = JSON.parse(await decompressText(bytes));
+  } catch (error) {
+    throw new Error("配对码已损坏，或不是本工具生成的配对码");
+  }
+  if (json.v !== 1) throw new Error("配对码版本不受支持，请升级 ToolBox");
+  if (json.k !== "offer" && json.k !== "answer") throw new Error("配对码类型无法识别");
+  if (!json.sdp) throw new Error("配对码里没有有效的连接信息");
+  return json;
+}
+
+/* ---------- 增量 SHA-256 ---------- */
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function rotr(value, shift) {
+  return ((value >>> shift) | (value << (32 - shift))) >>> 0;
+}
+
+class Sha256 {
+  constructor() {
+    this.h = new Uint32Array([
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ]);
+    this.buf = new Uint8Array(64);
+    this.bufLen = 0;
+    this.total = 0;
+    this.w = new Uint32Array(64);
+    this.finalized = false;
+  }
+
+  update(input) {
+    if (this.finalized) throw new Error("SHA-256 已结束");
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    this.total += bytes.length;
+    let offset = 0;
+    if (this.bufLen > 0) {
+      const take = Math.min(64 - this.bufLen, bytes.length);
+      this.buf.set(bytes.subarray(0, take), this.bufLen);
+      this.bufLen += take;
+      offset = take;
+      if (this.bufLen === 64) {
+        this.block(this.buf, 0);
+        this.bufLen = 0;
+      }
+    }
+    while (offset + 64 <= bytes.length) {
+      this.block(bytes, offset);
+      offset += 64;
+    }
+    if (offset < bytes.length) {
+      this.buf.set(bytes.subarray(offset), 0);
+      this.bufLen = bytes.length - offset;
+    }
+    return this;
+  }
+
+  block(bytes, offset) {
+    const w = this.w;
+    for (let i = 0; i < 16; i += 1) {
+      const j = offset + i * 4;
+      w[i] = ((bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]) >>> 0;
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const x = w[i - 15];
+      const y = w[i - 2];
+      const s0 = (rotr(x, 7) ^ rotr(x, 18) ^ (x >>> 3)) >>> 0;
+      const s1 = (rotr(y, 17) ^ rotr(y, 19) ^ (y >>> 10)) >>> 0;
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = this.h[0];
+    let b = this.h[1];
+    let c = this.h[2];
+    let d = this.h[3];
+    let e = this.h[4];
+    let f = this.h[5];
+    let g = this.h[6];
+    let h = this.h[7];
+    for (let i = 0; i < 64; i += 1) {
+      const s1 = (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) >>> 0;
+      const ch = ((e & f) ^ (~e & g)) >>> 0;
+      const t1 = (h + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const s0 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) >>> 0;
+      const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+      const t2 = (s0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    this.h[0] = (this.h[0] + a) >>> 0;
+    this.h[1] = (this.h[1] + b) >>> 0;
+    this.h[2] = (this.h[2] + c) >>> 0;
+    this.h[3] = (this.h[3] + d) >>> 0;
+    this.h[4] = (this.h[4] + e) >>> 0;
+    this.h[5] = (this.h[5] + f) >>> 0;
+    this.h[6] = (this.h[6] + g) >>> 0;
+    this.h[7] = (this.h[7] + h) >>> 0;
+  }
+
+  hex() {
+    if (!this.finalized) {
+      const totalBitsHigh = Math.floor(this.total / 0x20000000) >>> 0;
+      const totalBitsLow = (this.total * 8) >>> 0;
+      const padLen = this.bufLen < 56 ? 56 - this.bufLen : 120 - this.bufLen;
+      const pad = new Uint8Array(padLen + 8);
+      pad[0] = 0x80;
+      const view = new DataView(pad.buffer);
+      view.setUint32(padLen, totalBitsHigh);
+      view.setUint32(padLen + 4, totalBitsLow);
+      this.update(pad);
+      this.finalized = true;
+    }
+    let hex = "";
+    for (let i = 0; i < 8; i += 1) {
+      hex += this.h[i].toString(16).padStart(8, "0");
+    }
+    return hex;
+  }
+}
+
+/* ---------- WebRTC 对端 ---------- */
+
+class P2pPeer {
+  constructor(role, handlers) {
+    this.role = role;
+    this.h = handlers || {};
+    this.closed = false;
+    this.gatheringDone = false;
+    this.gatherResolve = null;
+    this.quietTimer = null;
+    this.gatherTimer = null;
+    this.acks = new Map();
+    this.totalFiles = 0;
+    this.meta = null;
+    this.parts = [];
+    this.hasher = null;
+    this.bytes = 0;
+    this.sending = false;
+
+    this.pc = new RTCPeerConnection({
+      iceServers: STUN_URLS.map((url) => ({ urls: url })),
+      bundlePolicy: "max-bundle",
+      rtcpMuxPolicy: "require",
+    });
+
+    this.pc.onicecandidate = (event) => {
+      if (!event.candidate) return;
+      this.h.onLog?.("本机候选：" + event.candidate.candidate);
+      this.scheduleQuiet();
+    };
+    this.pc.onicegatheringstatechange = () => {
+      this.h.onLog?.("ICE 收集状态：" + this.pc.iceGatheringState);
+      if (this.pc.iceGatheringState === "complete") this.finishGathering();
+    };
+    this.pc.oniceconnectionstatechange = () => {
+      const state = this.pc.iceConnectionState;
+      this.h.onLog?.("ICE 连接状态：" + state);
+      if (state === "failed" && !this.closed) {
+        this.h.onError?.(
+          "P2P 打洞失败：双方网络可能是对称 NAT、防火墙禁止 UDP，" +
+          "或当前网络不允许点对点连接。可换一个网络后重试。",
+        );
+      }
+    };
+    this.pc.onconnectionstatechange = () => {
+      const state = this.pc.connectionState;
+      this.h.onLog?.("PeerConnection 状态：" + state);
+      if (state === "failed" && !this.closed) {
+        this.h.onError?.("P2P 连接失败，可能是网络中途切换或对端离线。");
+      }
+      if (state === "closed" && !this.closed) {
+        this.h.onClosed?.("连接已关闭");
+      }
+    };
+    this.pc.ondatachannel = (event) => this.bindChannel(event.channel);
+    if (role === "sender") {
+      this.bindChannel(this.pc.createDataChannel(LABEL, { ordered: true }));
+    }
+  }
+
+  bindChannel(channel) {
+    this.dc = channel;
+    channel.binaryType = "arraybuffer";
+    channel.onopen = () => {
+      this.h.onLog?.("数据通道已打开");
+      this.h.onOpen?.();
+    };
+    channel.onclose = () => {
+      if (!this.closed) this.h.onClosed?.("数据通道已关闭");
+    };
+    channel.onerror = (event) => {
+      this.h.onError?.("数据通道错误：" + (event.message || "未知错误"));
+    };
+    channel.onmessage = (event) => this.onMessage(event);
+  }
+
+  scheduleQuiet() {
+    if (this.gatheringDone) return;
+    clearTimeout(this.quietTimer);
+    this.quietTimer = setTimeout(() => this.finishGathering(), QUIET_MS);
+  }
+
+  finishGathering() {
+    if (this.gatheringDone) return;
+    this.gatheringDone = true;
+    clearTimeout(this.quietTimer);
+    clearTimeout(this.gatherTimer);
+    const resolve = this.gatherResolve;
+    this.gatherResolve = null;
+    if (resolve) resolve();
+  }
+
+  waitGathering() {
+    if (this.gatheringDone || this.pc.iceGatheringState === "complete") {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.gatherResolve = resolve;
+      this.gatherTimer = setTimeout(() => this.finishGathering(), GATHER_TIMEOUT_MS);
+    });
+  }
+
+  async createOffer() {
+    const offer = await this.pc.createOffer();
+    await this.pc.setLocalDescription(offer);
+    await this.waitGathering();
+    return encodeSignal("offer", this.pc.localDescription.sdp);
+  }
+
+  async acceptOffer(payload) {
+    const signal = await decodeSignal(payload);
+    if (signal.k !== "offer") throw new Error("这是应答码，请粘贴对方的邀请码");
+    await this.pc.setRemoteDescription({ type: "offer", sdp: signal.sdp });
+    const answer = await this.pc.createAnswer();
+    await this.pc.setLocalDescription(answer);
+    await this.waitGathering();
+    return encodeSignal("answer", this.pc.localDescription.sdp);
+  }
+
+  async acceptAnswer(payload) {
+    const signal = await decodeSignal(payload);
+    if (signal.k !== "answer") throw new Error("这是邀请码，请粘贴对方的应答码");
+    await this.pc.setRemoteDescription({ type: "answer", sdp: signal.sdp });
+  }
+
+  async waitBuffer() {
+    while (!this.closed && this.dc && this.dc.bufferedAmount > MAX_BUFFERED) {
+      await sleep(10);
+    }
+    if (this.closed || !this.dc || this.dc.readyState !== "open") {
+      throw new Error("数据通道已关闭");
+    }
+  }
+
+  async sendText(text) {
+    await this.waitBuffer();
+    this.dc.send(text);
+  }
+
+  async sendBinary(buffer) {
+    await this.waitBuffer();
+    this.dc.send(buffer);
+  }
+
+  waitAck(index) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.acks.delete(index);
+        reject(new Error("等待对方确认超时，传输可能已中断"));
+      }, ACK_TIMEOUT_MS);
+      this.acks.set(index, { resolve, reject, timer });
+    });
+  }
+
+  sendAck(index, ok, error) {
+    if (!this.dc || this.dc.readyState !== "open") return;
+    const message = { type: "ack", index, ok };
+    if (!ok) message.error = error || "未知原因";
+    this.dc.send(JSON.stringify(message));
+  }
+
+  async sendFiles(files) {
+    if (this.role !== "sender" || this.sending) return;
+    if (!files.length) {
+      this.h.onError?.("请先选择要发送的文件");
+      return;
+    }
+    if (files.length > MAX_FILES) {
+      this.h.onError?.("单次最多发送 " + MAX_FILES + " 个文件");
+      return;
+    }
+    this.sending = true;
+    try {
+      const manifest = {
+        type: "manifest",
+        files: files.map((file) => ({
+          name: file.name,
+          size: file.size,
+          mime: file.type || "application/octet-stream",
+        })),
+      };
+      await this.sendText(JSON.stringify(manifest));
+      for (let index = 0; index < files.length; index += 1) {
+        const file = files[index];
+        const mime = file.type || "application/octet-stream";
+        await this.sendText(JSON.stringify({
+          type: "file",
+          index,
+          name: file.name,
+          size: file.size,
+          mime,
+        }));
+        const hasher = new Sha256();
+        for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+          const end = Math.min(offset + CHUNK_SIZE, file.size);
+          const buffer = await file.slice(offset, end).arrayBuffer();
+          hasher.update(new Uint8Array(buffer));
+          await this.sendBinary(buffer);
+          this.h.onProgress?.({
+            sending: true,
+            index,
+            count: files.length,
+            name: file.name,
+            done: end,
+            total: file.size,
+          });
+        }
+        await this.sendText(JSON.stringify({
+          type: "file_end",
+          index,
+          sha256: hasher.hex(),
+        }));
+        await this.waitAck(index);
+        this.h.onProgress?.({
+          sending: true,
+          index,
+          count: files.length,
+          name: file.name,
+          done: file.size,
+          total: file.size,
+        });
+      }
+      await this.sendText(JSON.stringify({ type: "done" }));
+      this.h.onComplete?.({ sent: files.length, received: false });
+    } catch (error) {
+      if (!this.closed) this.h.onError?.(error.message || String(error));
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  onMessage(event) {
+    if (typeof event.data === "string") {
+      this.onText(event.data);
+      return;
+    }
+    if (this.role !== "receiver") return;
+    if (!this.meta) {
+      this.h.onError?.("收到没有文件头的分块");
+      return;
+    }
+    const bytes = new Uint8Array(event.data);
+    this.parts.push(bytes);
+    this.hasher.update(bytes);
+    this.bytes += bytes.length;
+    this.h.onProgress?.({
+      sending: false,
+      index: this.meta.index,
+      count: this.totalFiles || this.meta.index + 1,
+      name: this.meta.name,
+      done: this.bytes,
+      total: this.meta.size,
+    });
+  }
+
+  onText(text) {
+    let message;
+    try {
+      message = JSON.parse(text);
+    } catch (error) {
+      this.h.onError?.("收到无法解析的控制消息");
+      return;
+    }
+    if (message.type === "ack") {
+      const pending = this.acks.get(message.index);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      this.acks.delete(message.index);
+      if (message.ok) pending.resolve();
+      else pending.reject(new Error(message.error || "对方保存文件失败"));
+      return;
+    }
+    if (this.role !== "receiver") return;
+    switch (message.type) {
+      case "manifest":
+        this.totalFiles = Array.isArray(message.files) ? message.files.length : 0;
+        this.h.onLog?.("将接收 " + this.totalFiles + " 个文件");
+        break;
+      case "file":
+        this.startFile(message);
+        break;
+      case "file_end":
+        this.finishFile(message);
+        break;
+      case "done":
+        if (this.meta) {
+          this.h.onError?.("传输结束但最后一个文件不完整");
+          return;
+        }
+        this.h.onComplete?.({ sent: 0, received: true });
+        break;
+      default:
+        this.h.onError?.("收到未知的控制消息");
+    }
+  }
+
+  startFile(message) {
+    if (this.meta) {
+      this.h.onError?.("文件传输顺序异常");
+      return;
+    }
+    this.meta = {
+      index: Number(message.index) || 0,
+      name: sanitizeName(message.name),
+      size: Number(message.size) || 0,
+      mime: message.mime || "application/octet-stream",
+    };
+    this.parts = [];
+    this.bytes = 0;
+    this.hasher = new Sha256();
+    this.h.onLog?.("开始接收：" + this.meta.name);
+  }
+
+  finishFile(message) {
+    if (!this.meta) {
+      this.h.onError?.("没有正在接收的文件");
+      return;
+    }
+    const meta = this.meta;
+    const expected = String(message.sha256 || "").toLowerCase();
+    const actual = this.hasher.hex();
+    if (expected && expected !== actual) {
+      this.sendAck(meta.index, false, "SHA-256 校验失败");
+      this.resetIncoming();
+      this.h.onError?.("文件校验失败：" + meta.name + "，已丢弃。");
+      return;
+    }
+    const blob = new Blob(this.parts, { type: meta.mime });
+    this.resetIncoming();
+    this.sendAck(meta.index, true, "");
+    this.h.onFile?.({ name: meta.name, size: blob.size, blob });
+  }
+
+  resetIncoming() {
+    this.meta = null;
+    this.parts = [];
+    this.hasher = null;
+    this.bytes = 0;
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.quietTimer);
+    clearTimeout(this.gatherTimer);
+    for (const pending of this.acks.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("连接已关闭"));
+    }
+    this.acks.clear();
+    try { this.dc?.close(); } catch (error) { /* ignore */ }
+    try { this.pc.close(); } catch (error) { /* ignore */ }
+    this.dc = null;
+  }
+}
+
+/* ---------- 配对消息 ---------- */
+
+function inviteMessage(payload) {
+  return "【ToolBox 文件传输】请复制整条消息，在 ToolBox 的「P2P 直连」选择「接收文件」后点「粘贴邀请码」；" +
+    "如果对方用电脑网页，直接粘贴到接收框。生成应答码后发回给我。\n\n" + payload;
+}
+
+function answerMessage(payload) {
+  return "【ToolBox 文件传输】请复制整条消息，回到发送方页面点「粘贴对方发回的应答码」；" +
+    "如果发送方在电脑网页，粘贴到该网页的应答框。\n\n" + payload;
+}
+
+/* ---------- 页面状态 ---------- */
+
+let role = null;
+let peer = null;
+let selectedFiles = [];
+let receivedFiles = 0;
+let logLines = [];
+
+function setStatus(text, tone) {
+  $("statusCard").classList.remove("hidden");
+  $("statusText").textContent = text;
+  $("statusDot").className = "dot" + (tone ? " " + tone : "");
+}
+
+function log(line) {
+  logLines.push(line);
+  if (logLines.length > 200) logLines = logLines.slice(-200);
+  $("detail").textContent = logLines.join("\n");
+  $("detail").scrollTop = $("detail").scrollHeight;
+}
+
+function showProgress(progress) {
+  const bar = $("progressBar");
+  const label = $("progressLabel");
+  bar.classList.remove("hidden");
+  label.classList.remove("hidden");
+  if (progress.total > 0) {
+    bar.max = progress.total;
+    bar.value = Math.min(progress.done, progress.total);
+    label.textContent = progress.name + " · " + formatSize(progress.done) +
+      " / " + formatSize(progress.total) +
+      "（" + Math.floor((progress.done / progress.total) * 100) + "%）";
+  } else {
+    bar.removeAttribute("value");
+    label.textContent = progress.name + " · " + formatSize(progress.done);
+  }
+}
+
+function hideProgress() {
+  $("progressBar").classList.add("hidden");
+  $("progressLabel").classList.add("hidden");
+}
+
+async function copyText(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+    flash(button, "已复制");
+  } catch (error) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
+    try {
+      document.execCommand("copy");
+      flash(button, "已复制");
+    } catch (fallbackError) {
+      setStatus("复制失败，请手动选中文本复制", "error");
+    }
+    area.remove();
+  }
+}
+
+function flash(button, text) {
+  const original = button.textContent;
+  button.textContent = text;
+  button.disabled = true;
+  setTimeout(() => {
+    button.textContent = original;
+    button.disabled = false;
+  }, 1200);
+}
+
+/* ---------- 发送方 ---------- */
+
+function showSender() {
+  role = "sender";
+  $("rolePanel").classList.add("hidden");
+  $("senderPanel").classList.remove("hidden");
+  setStatus("请选择要发送的文件", "idle");
+  renderFileList();
+}
+
+function showReceiver() {
+  role = "receiver";
+  $("rolePanel").classList.add("hidden");
+  $("receiverPanel").classList.remove("hidden");
+  setStatus("请粘贴对方发来的邀请码", "idle");
+}
+
+function renderFileList() {
+  const list = $("fileList");
+  list.textContent = "";
+  let total = 0;
+  selectedFiles.forEach((file) => {
+    total += file.size;
+    const item = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = file.name;
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = formatSize(file.size);
+    item.append(name, meta);
+    list.append(item);
+  });
+  $("fileSummary").textContent = selectedFiles.length
+    ? "已选择 " + selectedFiles.length + " 个文件 · " + formatSize(total)
+    : "尚未选择文件";
+  $("createOffer").disabled = selectedFiles.length === 0 || !peerAvailable();
+}
+
+function peerAvailable() {
+  return peer === null || peer.closed;
+}
+
+function setFiles(files) {
+  selectedFiles = Array.from(files || []).slice(0, MAX_FILES);
+  if ((files || []).length > MAX_FILES) {
+    setStatus("单次最多发送 " + MAX_FILES + " 个文件，已截断", "wait");
+  }
+  renderFileList();
+}
+
+function senderHandlers() {
+  return {
+    onOpen: () => {
+      setStatus("已连接，开始发送…", "ok");
+      peer?.sendFiles(selectedFiles);
+    },
+    onProgress: (progress) => {
+      setStatus("正在发送 " + progress.name, "busy");
+      showProgress(progress);
+    },
+    onComplete: (result) => {
+      hideProgress();
+      setStatus("已发送 " + result.sent + " 个文件", "ok");
+      $("createOffer").disabled = true;
+    },
+    onError: (message) => {
+      setStatus("传输失败：" + message, "error");
+      log("错误：" + message);
+    },
+    onClosed: (reason) => {
+      if (role === "sender" && peer && !peer.closed) {
+        setStatus("连接已关闭：" + reason, "error");
+      }
+    },
+    onLog: log,
+  };
+}
+
+async function createOffer() {
+  if (selectedFiles.length === 0) return;
+  if (peer) peer.close();
+  peer = new P2pPeer("sender", senderHandlers());
+  $("createOffer").disabled = true;
+  $("offerBlock").classList.add("hidden");
+  setStatus("正在通过 STUN 收集网络候选地址…", "busy");
+  try {
+    const payload = await peer.createOffer();
+    $("offerText").value = inviteMessage(payload);
+    $("offerBlock").classList.remove("hidden");
+    setStatus("邀请码已生成，把它发给对方，然后粘贴对方发回的应答码", "wait");
+    log("邀请码长度：" + payload.length + " 字符");
+  } catch (error) {
+    setStatus("生成邀请码失败：" + error.message, "error");
+    peer.close();
+    peer = null;
+    renderFileList();
+  }
+}
+
+async function pasteAnswer() {
+  if (!peer || peer.closed) {
+    setStatus("请先点击「生成邀请码」", "error");
+    return;
+  }
+  const text = $("answerInput").value.trim();
+  if (!text) {
+    setStatus("请先粘贴对方发回的应答码", "error");
+    return;
+  }
+  $("pasteAnswer").disabled = true;
+  try {
+    await peer.acceptAnswer(text);
+    setStatus("应答码已应用，正在打洞建立连接…", "busy");
+  } catch (error) {
+    setStatus("应答码无效：" + error.message, "error");
+  } finally {
+    $("pasteAnswer").disabled = false;
+  }
+}
+
+/* ---------- 接收方 ---------- */
+
+function receiverHandlers() {
+  return {
+    onOpen: () => setStatus("已连接，等待对方发送文件…", "ok"),
+    onProgress: (progress) => {
+      setStatus("正在接收 " + progress.name, "busy");
+      showProgress(progress);
+    },
+    onFile: (entry) => {
+      receivedFiles += 1;
+      hideProgress();
+      addReceivedFile(entry);
+      setStatus("已接收 " + entry.name + "，点击「保存」选择保存位置", "ok");
+    },
+    onComplete: () => {
+      hideProgress();
+      setStatus("接收完成，共 " + receivedFiles + " 个文件", "ok");
+    },
+    onError: (message) => {
+      setStatus("接收失败：" + message, "error");
+      log("错误：" + message);
+    },
+    onClosed: (reason) => {
+      if (role === "receiver" && peer && !peer.closed) {
+        setStatus("连接已关闭：" + reason, "error");
+      }
+    },
+    onLog: log,
+  };
+}
+
+function addReceivedFile(entry) {
+  $("receivedBlock").classList.remove("hidden");
+  const item = document.createElement("li");
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = entry.name;
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  meta.textContent = formatSize(entry.size);
+  const save = document.createElement("button");
+  save.textContent = "保存";
+  save.addEventListener("click", () => saveFile(entry, save));
+  item.append(name, meta, save);
+  $("receivedList").append(item);
+}
+
+async function saveFile(entry, button) {
+  button.disabled = true;
+  try {
+    if (window.showSaveFilePicker) {
+      const handle = await window.showSaveFilePicker({ suggestedName: entry.name });
+      const writable = await handle.createWritable();
+      await writable.write(entry.blob);
+      await writable.close();
+    } else {
+      const url = URL.createObjectURL(entry.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = entry.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+    button.textContent = "已保存";
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      setStatus("保存失败：" + error.message, "error");
+    }
+    button.disabled = false;
+  }
+}
+
+async function acceptInvite() {
+  const text = $("offerInput").value.trim();
+  if (!text) {
+    setStatus("请先粘贴对方的邀请码", "error");
+    return;
+  }
+  if (peer) peer.close();
+  peer = new P2pPeer("receiver", receiverHandlers());
+  $("acceptOffer").disabled = true;
+  $("answerBlock").classList.add("hidden");
+  setStatus("正在解析邀请码并收集网络候选地址…", "busy");
+  try {
+    const payload = await peer.acceptOffer(text);
+    $("answerText").value = answerMessage(payload);
+    $("answerBlock").classList.remove("hidden");
+    setStatus("应答码已生成，把它发回给发送方", "wait");
+    log("应答码长度：" + payload.length + " 字符");
+  } catch (error) {
+    setStatus("邀请码无效：" + error.message, "error");
+    peer.close();
+    peer = null;
+  } finally {
+    $("acceptOffer").disabled = false;
+  }
+}
+
+/* ---------- 重置 / 事件绑定 ---------- */
+
+function resetAll() {
+  peer?.close();
+  peer = null;
+  role = null;
+  selectedFiles = [];
+  receivedFiles = 0;
+  logLines = [];
+  $("detail").textContent = "";
+  $("rolePanel").classList.remove("hidden");
+  $("senderPanel").classList.add("hidden");
+  $("receiverPanel").classList.add("hidden");
+  $("statusCard").classList.add("hidden");
+  hideProgress();
+  $("offerBlock").classList.add("hidden");
+  $("answerBlock").classList.add("hidden");
+  $("receivedBlock").classList.add("hidden");
+  $("receivedList").textContent = "";
+  $("offerText").value = "";
+  $("answerText").value = "";
+  $("offerInput").value = "";
+  $("answerInput").value = "";
+  $("fileInput").value = "";
+  $("fileList").textContent = "";
+  $("fileSummary").textContent = "尚未选择文件";
+  $("createOffer").disabled = true;
+  $("acceptOffer").disabled = false;
+  $("pasteAnswer").disabled = false;
+}
+
+function bindEvents() {
+  $("chooseSender").addEventListener("click", showSender);
+  $("chooseReceiver").addEventListener("click", showReceiver);
+  document.querySelectorAll("[data-reset]").forEach((button) => {
+    button.addEventListener("click", resetAll);
+  });
+
+  $("pickFiles").addEventListener("click", () => $("fileInput").click());
+  $("fileInput").addEventListener("change", () => setFiles($("fileInput").files));
+  const dropZone = $("dropZone");
+  ["dragenter", "dragover"].forEach((name) => {
+    dropZone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropZone.classList.add("dragging");
+    });
+  });
+  ["dragleave", "drop"].forEach((name) => {
+    dropZone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropZone.classList.remove("dragging");
+    });
+  });
+  dropZone.addEventListener("drop", (event) => {
+    if (event.dataTransfer?.files?.length) setFiles(event.dataTransfer.files);
+  });
+
+  $("createOffer").addEventListener("click", createOffer);
+  $("copyOffer").addEventListener("click", () => copyText($("offerText").value, $("copyOffer")));
+  $("pasteAnswer").addEventListener("click", pasteAnswer);
+  $("copyAnswer").addEventListener("click", () => copyText($("answerText").value, $("copyAnswer")));
+  $("acceptOffer").addEventListener("click", acceptInvite);
+}
+
+/* ---------- 自检 ---------- */
+
+async function runSelfTest() {
+  const output = $("selftest");
+  output.classList.remove("hidden");
+  const lines = [];
+  const assert = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  const waitFor = async (predicate, timeout, message) => {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await sleep(50);
+    }
+    throw new Error(message);
+  };
+  try {
+    const vectors = [
+      ["", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+      ["abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"],
+      ["The quick brown fox jumps over the lazy dog", "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"],
+    ];
+    for (const [text, expected] of vectors) {
+      const hasher = new Sha256();
+      hasher.update(new TextEncoder().encode(text));
+      assert(hasher.hex() === expected, "SHA-256 向量失败：" + text);
+    }
+    lines.push("SHA-256 OK");
+
+    const code = await encodeSignal("offer", "v=0\r\nselftest");
+    const signal = await decodeSignal("前缀说明 " + code + " 后缀说明");
+    assert(signal.k === "offer" && signal.sdp === "v=0\r\nselftest", "配对码往返失败");
+    lines.push("配对码压缩/解压 OK：" + code.length + " 字符");
+
+    const received = [];
+    let senderOpenResolve;
+    let receiverOpenResolve;
+    const senderOpen = new Promise((resolve) => { senderOpenResolve = resolve; });
+    const receiverOpen = new Promise((resolve) => { receiverOpenResolve = resolve; });
+    let receiverDoneResolve;
+    const receiverDone = new Promise((resolve) => { receiverDoneResolve = resolve; });
+
+    const sender = new P2pPeer("sender", {
+      onOpen: () => senderOpenResolve?.(),
+      onError: (message) => log("selftest sender 错误：" + message),
+    });
+    const receiver = new P2pPeer("receiver", {
+      onOpen: () => receiverOpenResolve?.(),
+      onFile: (entry) => received.push(entry),
+      onComplete: () => receiverDoneResolve?.(),
+      onError: (message) => log("selftest receiver 错误：" + message),
+    });
+    try {
+      const offer = await sender.createOffer();
+      const answer = await receiver.acceptOffer(offer);
+      await sender.acceptAnswer(answer);
+      await Promise.all([
+        senderOpen,
+        receiverOpen,
+        waitFor(() => sender.dc?.readyState === "open" && receiver.dc?.readyState === "open", 15000, "数据通道没有打开"),
+      ]);
+      lines.push("DataChannel OK");
+
+      const payload = new Uint8Array(300 * 1024 + 17);
+      for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 31) & 0xff;
+      const file = new File([payload], "selftest.bin", { type: "application/octet-stream" });
+      sender.sendFiles([file]);
+      await Promise.race([
+        receiverDone,
+        waitFor(() => received.length > 0, 30000, "没有收到文件"),
+      ]);
+      assert(received.length === 1, "接收文件数量不对");
+      assert(received[0].name === "selftest.bin", "文件名不对");
+      const bytes = new Uint8Array(await received[0].blob.arrayBuffer());
+      assert(bytes.length === payload.length, "文件长度不对");
+      for (let i = 0; i < bytes.length; i += 1) {
+        assert(bytes[i] === payload[i], "文件内容在偏移 " + i + " 处不一致");
+      }
+      lines.push("WebRTC 文件传输 OK：" + formatSize(payload.length));
+      lines.push("SELFTEST PASS");
+    } finally {
+      sender.close();
+      receiver.close();
+    }
+  } catch (error) {
+    lines.push("SELFTEST FAIL：" + (error.message || error));
+  }
+  output.textContent = lines.join("\n");
+  document.title = lines[lines.length - 1] || "selftest";
+}
+
+bindEvents();
+if (location.hash === "#selftest") runSelfTest();
+</script>
+</body>
+</html>

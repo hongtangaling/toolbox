@@ -22,6 +22,15 @@ class QrCodeTest {
     }
 
     @Test
+    fun `IPv6 分享链接二维码可被解码`() {
+        val url = "http://[2408:8207:1234:5678::1]:8088/t/ab12cd34/"
+        val matrix = encodeQrMatrix(url)
+        assertNotNull(matrix)
+
+        assertEquals(url, decode(matrix!!))
+    }
+
+    @Test
     fun `空内容不生成二维码`() {
         assertNull(encodeQrMatrix("   "))
     }

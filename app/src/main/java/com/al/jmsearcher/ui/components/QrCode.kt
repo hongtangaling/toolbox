@@ -31,12 +31,16 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
  *
  * 使用 M 级纠错并提供 4 个模块的标准静区，便于手机摄像头识别。
  */
-internal fun encodeQrMatrix(content: String, size: Int = 0): BitMatrix? {
+internal fun encodeQrMatrix(
+    content: String,
+    size: Int = 0,
+    errorCorrection: ErrorCorrectionLevel = ErrorCorrectionLevel.M,
+): BitMatrix? {
     if (content.isBlank()) return null
     val hints = mapOf(
         EncodeHintType.CHARACTER_SET to "UTF-8",
         EncodeHintType.MARGIN to 4,
-        EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+        EncodeHintType.ERROR_CORRECTION to errorCorrection,
     )
     return runCatching {
         QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints)
@@ -54,8 +58,10 @@ fun QrCode(
     content: String,
     modifier: Modifier = Modifier,
     dimension: Dp = 220.dp,
+    errorCorrection: ErrorCorrectionLevel = ErrorCorrectionLevel.M,
+    errorText: String = "二维码生成失败，请复制链接",
 ) {
-    val matrix = remember(content) { encodeQrMatrix(content) }
+    val matrix = remember(content, errorCorrection) { encodeQrMatrix(content, errorCorrection = errorCorrection) }
     Box(
         modifier = modifier
             .size(dimension)
@@ -65,7 +71,7 @@ fun QrCode(
     ) {
         if (matrix == null) {
             Text(
-                text = "二维码生成失败，请复制链接",
+                text = errorText,
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFB3261E),
             )

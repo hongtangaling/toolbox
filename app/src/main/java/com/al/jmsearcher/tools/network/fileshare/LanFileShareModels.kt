@@ -8,6 +8,12 @@ import java.io.InputStream
 /** 单次分享最多展示的文件数量，避免页面和内存占用过大。 */
 internal const val MAX_SHARE_FILES = 64
 
+/** 分享使用的网络模式：局域网 IPv4，或公网 IPv6 直连。 */
+enum class ShareMode {
+    LAN,
+    IPV6,
+}
+
 /** 从系统文件选择器拿到、尚未分配 id 的文件。 */
 internal data class ShareFileCandidate(
     val uri: String,
@@ -31,6 +37,7 @@ internal sealed interface ShareState {
     data object Idle : ShareState
     data object Starting : ShareState
     data class Running(
+        val mode: ShareMode,
         val urls: List<String>,
         val token: String,
         val port: Int,
@@ -96,8 +103,13 @@ internal object LanFileShareRepository {
         _state.value = ShareState.Starting
     }
 
-    fun markRunning(urls: List<String>, token: String, port: Int) {
-        _state.value = ShareState.Running(urls = urls, token = token, port = port)
+    fun markRunning(mode: ShareMode, urls: List<String>, token: String, port: Int) {
+        _state.value = ShareState.Running(
+            mode = mode,
+            urls = urls,
+            token = token,
+            port = port,
+        )
     }
 
     fun markStopping() {

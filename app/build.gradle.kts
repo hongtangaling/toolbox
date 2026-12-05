@@ -73,6 +73,13 @@ dependencies {
     implementation(libs.bouncycastle.bcpkix)
     // 局域网文件分享：把访问链接渲染成二维码
     implementation(libs.zxing.core)
+    // P2P 跨网传输：WebRTC DataChannel（STUN 打洞 + DTLS 加密）
+    implementation(libs.webrtc.android)
+    // P2P 配对：扫描对方生成的邀请/应答二维码
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
 
     testImplementation(libs.junit)
     // local unit test 下 android.jar 里的 org.json 只是空壳，这里换成真实实现

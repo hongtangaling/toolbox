@@ -5,6 +5,12 @@
     <!-- 磁力链预览等网络工具需要访问 whatslink.info 接口 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- P2P 配对：扫描对方生成的邀请/应答二维码 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+
     <!-- 局域网唤醒：组播扫描（SSDP/mDNS）与读取当前网络广播地址 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -69,6 +75,15 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Share selected files over a local HTTP server on the LAN" />
+        </service>
+
+        <service
+            android:name=".tools.network.fileshare.p2p.P2pTransferService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Peer-to-peer file transfer over a WebRTC data channel" />
         </service>
     </application>
 

@@ -1,5 +1,7 @@
 package com.al.jmsearcher.tools.network.fileshare
 
+import com.al.jmsearcher.tools.network.globalIpv6Addresses
+import com.al.jmsearcher.tools.network.isAllowedShareClient
 import com.al.jmsearcher.tools.network.lanIpv4Addresses
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,7 @@ internal class LanFileShareServer(
     val token: String = newShareToken(),
     bindAddress: String = DEFAULT_BIND_ADDRESS,
     port: Int = DEFAULT_PORT,
+    private val allowGlobalIpv6: Boolean = false,
     private val log: (String) -> Unit = {},
     private val onDownload: () -> Unit = {},
 ) : Closeable {
@@ -81,7 +84,7 @@ internal class LanFileShareServer(
             }
 
             val remote = client.inetAddress
-            if (!remote.isSiteLocalAddress && !remote.isLoopbackAddress) {
+            if (!isAllowedShareClient(remote, allowGlobalIpv6)) {
                 runCatching { client.close() }
                 continue
             }
@@ -485,6 +488,7 @@ $rows
     companion object {
         const val DEFAULT_PORT = 8088
         const val DEFAULT_BIND_ADDRESS = "0.0.0.0"
+        const val DEFAULT_IPV6_BIND_ADDRESS = "::"
 
         private const val MAX_CONNECTIONS = 32
         private const val BUFFER_SIZE = 64 * 1024
@@ -494,9 +498,30 @@ $rows
         private const val CR = 13
         private const val LF = 10
 
-        /** 根据手机当前的私有 IPv4 地址生成访问链接。 */
-        fun urls(port: Int, token: String): List<String> =
-            lanIpv4Addresses().map { "http://$it:$port/t/$token/" }
+        /** 按分享模式生成访问链接；IPv6 地址需要用方括号包裹。 */
+        fun urls(port: Int, token: String, mode: ShareMode): List<String> {
+            val hosts = when (mode) {
+                ShareMode.LAN -> lanIpv4Addresses()
+                ShareMode.IPV6 -> globalIpv6Addresses()
+            }
+            return hosts.map { buildShareUrl(it, port, token) }
+        }
+
+        /** 公网 IPv6 模式监听所有 IPv6 地址，同时保留 IPv4 回环/局域网的兼容性。 */
+        fun bindAddress(mode: ShareMode): String = when (mode) {
+            ShareMode.LAN -> DEFAULT_BIND_ADDRESS
+            ShareMode.IPV6 -> DEFAULT_IPV6_BIND_ADDRESS
+        }
+    }
+}
+
+/** 生成下载页链接，自动为 IPv6 地址补上方括号。 */
+internal fun buildShareUrl(host: String, port: Int, token: String): String {
+    val cleanHost = host.removePrefix("[").removeSuffix("]")
+    return if (cleanHost.contains(':')) {
+        "http://[$cleanHost]:$port/t/$token/"
+    } else {
+        "http://$cleanHost:$port/t/$token/"
     }
 }
 

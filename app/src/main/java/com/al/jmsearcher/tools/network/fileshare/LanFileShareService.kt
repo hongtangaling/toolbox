@@ -16,6 +16,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.al.jmsearcher.MainActivity
 import com.al.jmsearcher.R
+import com.al.jmsearcher.tools.network.globalIpv6Addresses
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +55,7 @@ class LanFileShareService : Service() {
         )
         when (intent?.action) {
             ACTION_STOP -> stopShare()
-            else -> startShare()
+            else -> startShare(parseMode(intent))
         }
         return START_NOT_STICKY
     }
@@ -67,7 +68,7 @@ class LanFileShareService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startShare() {
+    private fun startShare(mode: ShareMode) {
         if (active) return
         active = true
         LanFileShareRepository.beginStarting()
@@ -80,8 +81,19 @@ class LanFileShareService : Service() {
                     stopForegroundAndSelf()
                     return@launch
                 }
+                if (mode == ShareMode.IPV6 && globalIpv6Addresses().isEmpty()) {
+                    active = false
+                    LanFileShareRepository.fail(
+                        "未检测到公网 IPv6 地址。请确认设备已获取全局 IPv6（通常以 2 或 3 开头），" +
+                            "而不是 fe80:: 或 fd00:: 地址；部分运营商或路由器默认不支持入站连接。",
+                    )
+                    stopForegroundAndSelf()
+                    return@launch
+                }
                 val shareServer = LanFileShareServer(
                     files = files,
+                    bindAddress = LanFileShareServer.bindAddress(mode),
+                    allowGlobalIpv6 = mode == ShareMode.IPV6,
                     log = { message -> Log.w(TAG, message) },
                     onDownload = { LanFileShareRepository.onDownload() },
                 )
@@ -91,16 +103,28 @@ class LanFileShareService : Service() {
                     return@launch
                 }
                 server = shareServer
-                val urls = LanFileShareServer.urls(shareServer.localPort, shareServer.token)
+                val urls = LanFileShareServer.urls(shareServer.localPort, shareServer.token, mode)
+                if (mode == ShareMode.IPV6 && urls.isEmpty()) {
+                    server = null
+                    shareServer.close()
+                    active = false
+                    LanFileShareRepository.fail(
+                        "未检测到公网 IPv6 地址，无法生成访问链接。请检查当前网络是否分配了全局 IPv6。",
+                    )
+                    stopForegroundAndSelf()
+                    return@launch
+                }
                 LanFileShareRepository.markRunning(
+                    mode = mode,
                     urls = urls,
                     token = shareServer.token,
                     port = shareServer.localPort,
                 )
+                val networkLabel = if (mode == ShareMode.IPV6) "公网 IPv6" else "局域网"
                 notificationText = if (urls.isEmpty()) {
-                    "正在分享 ${files.size} 个文件，但未检测到局域网 IPv4 地址"
+                    "正在分享 ${files.size} 个文件，但未检测到${networkLabel}地址"
                 } else {
-                    "正在分享 ${files.size} 个文件 · ${urls.first()}"
+                    "正在通过${networkLabel}分享 ${files.size} 个文件 · ${urls.first()}"
                 }
                 updateNotification()
             } catch (error: CancellationException) {
@@ -109,12 +133,22 @@ class LanFileShareService : Service() {
                 if (!active) return@launch
                 active = false
                 server = null
+                val prefix = if (mode == ShareMode.IPV6) {
+                    "公网 IPv6 分享启动失败"
+                } else {
+                    "文件分享启动失败"
+                }
                 LanFileShareRepository.fail(
-                    "文件分享启动失败：${error.message ?: error.javaClass.simpleName}",
+                    "$prefix：${error.message ?: error.javaClass.simpleName}",
                 )
                 stopForegroundAndSelf()
             }
         }
+    }
+
+    private fun parseMode(intent: Intent?): ShareMode {
+        val name = intent?.getStringExtra(EXTRA_MODE) ?: return ShareMode.LAN
+        return runCatching { ShareMode.valueOf(name) }.getOrDefault(ShareMode.LAN)
     }
 
     private fun stopShare() {
@@ -189,6 +223,7 @@ class LanFileShareService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.al.jmsearcher.action.STOP_LAN_FILE_SHARE"
+        private const val EXTRA_MODE = "com.al.jmsearcher.extra.SHARE_MODE"
 
         private const val TAG = "LanFileShareService"
         private const val CHANNEL_ID = "lan_file_share"
@@ -196,8 +231,9 @@ class LanFileShareService : Service() {
         private const val REQUEST_OPEN = 300
         private const val REQUEST_STOP = 301
 
-        fun start(context: Context) {
+        fun start(context: Context, mode: ShareMode = ShareMode.LAN) {
             val intent = Intent(context, LanFileShareService::class.java)
+                .putExtra(EXTRA_MODE, mode.name)
             ContextCompat.startForegroundService(context, intent)
         }
 
