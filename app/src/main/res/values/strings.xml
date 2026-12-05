@@ -27,4 +27,7 @@
     <string name="lan_proxy_notification_channel">内网代理抓包</string>
     <string name="lan_proxy_notification_channel_desc">显示局域网 HTTP 代理运行状态</string>
     <string name="lan_proxy_notification_title">ToolBox 内网代理抓包</string>
+    <string name="lan_file_share_notification_channel">局域网文件分享</string>
+    <string name="lan_file_share_notification_channel_desc">显示文件分享服务的运行状态与访问地址</string>
+    <string name="lan_file_share_notification_title">ToolBox 局域网文件分享</string>
 </resources>

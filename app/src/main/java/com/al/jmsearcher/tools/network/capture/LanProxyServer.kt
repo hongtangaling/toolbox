@@ -17,10 +17,8 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
@@ -525,23 +523,3 @@ internal class LanProxyServer(
         private val CRLF = byteArrayOf(CR.toByte(), LF.toByte())
     }
 }
-
-/**
- * 列出手机当前可用于局域网访问的 IPv4 地址。
- *
- * 排除 TUN / 蜂窝接口，避免把 VPN 地址或运营商内网地址当成代理入口。
- */
-internal fun lanIpv4Addresses(): List<String> = runCatching {
-    NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-        .filter { it.isUp && !it.isLoopback }
-        .filterNot { network ->
-            val name = network.name.orEmpty()
-            name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet")
-        }
-        .flatMap { it.inetAddresses.toList() }
-        .filterIsInstance<Inet4Address>()
-        .filter { it.isSiteLocalAddress }
-        .mapNotNull { it.hostAddress }
-        .filter { it.isNotBlank() }
-        .distinct()
-}.getOrDefault(emptyList())

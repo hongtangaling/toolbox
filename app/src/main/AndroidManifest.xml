@@ -61,6 +61,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="LAN HTTP proxy capture for authorized devices" />
         </service>
+
+        <service
+            android:name=".tools.network.fileshare.LanFileShareService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Share selected files over a local HTTP server on the LAN" />
+        </service>
     </application>
 
 </manifest>

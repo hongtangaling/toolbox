@@ -71,6 +71,8 @@ dependencies {
     implementation(libs.tun2socks)
     // HTTPS 解密（仅 Root 模式）：生成 CA 与按域名签发临时证书
     implementation(libs.bouncycastle.bcpkix)
+    // 局域网文件分享：把访问链接渲染成二维码
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
     // local unit test 下 android.jar 里的 org.json 只是空壳，这里换成真实实现

@@ -4,6 +4,7 @@ import com.al.jmsearcher.tools.codec.Base64Tool
 import com.al.jmsearcher.tools.codec.UrlCodecTool
 import com.al.jmsearcher.tools.developer.JsonFormatterTool
 import com.al.jmsearcher.tools.network.capture.PacketCaptureTool
+import com.al.jmsearcher.tools.network.fileshare.LanFileShareTool
 import com.al.jmsearcher.tools.network.jm.JmQueryTool
 import com.al.jmsearcher.tools.network.magnet.MagnetPreviewTool
 import com.al.jmsearcher.tools.network.portscan.PortScanTool
@@ -35,6 +36,7 @@ object ToolRegistry {
         PacketCaptureTool,
         LanWakeTool,
         PortScanTool,
+        LanFileShareTool,
     )
 
     private val index: Map<String, Tool> = catalog.associateBy { it.metadata.id }

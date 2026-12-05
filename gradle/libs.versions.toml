@@ -16,6 +16,7 @@ coil = "2.7.0"
 json = "20240303"
 tun2socks = "1.0.4"
 bouncycastle = "1.78.1"
+zxing = "3.5.3"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -44,6 +45,7 @@ coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coi
 org-json = { group = "org.json", name = "json", version.ref = "json" }
 tun2socks = { group = "com.ooimi.library", name = "tun2socks", version.ref = "tun2socks" }
 bouncycastle-bcpkix = { group = "org.bouncycastle", name = "bcpkix-jdk18on", version.ref = "bouncycastle" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

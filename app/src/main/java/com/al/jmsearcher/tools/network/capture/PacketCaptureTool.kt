@@ -81,6 +81,7 @@ import com.al.jmsearcher.core.tool.ToolCategory
 import com.al.jmsearcher.core.tool.ToolMetadata
 import com.al.jmsearcher.core.tool.ToolNavigator
 import com.al.jmsearcher.core.util.copyToClipboard
+import com.al.jmsearcher.tools.network.lanIpv4Addresses
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
