@@ -66,6 +66,8 @@ dependencies {
     // 网络类工具：HTTP 请求 + 远程截图加载
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
+    // 网页抓取：解析 HTML、提取正文与图片地址
+    implementation(libs.jsoup)
 
     // 网络抓包：VpnService 内的用户态 TCP/IP 栈（gVisor）与 SOCKS5 转发
     implementation(libs.tun2socks)
