@@ -16,6 +16,7 @@ import com.al.jmsearcher.tools.network.portscan.PortScanTool
 import com.al.jmsearcher.tools.network.wake.LanWakeTool
 import com.al.jmsearcher.tools.network.webgrab.WebGrabberTool
 import com.al.jmsearcher.tools.qr.QrWorkshopTool
+import com.al.jmsearcher.tools.simulate.probability.ProbabilitySimulatorTool
 import com.al.jmsearcher.tools.text.TextCounterTool
 
 /**
@@ -53,6 +54,7 @@ object ToolRegistry {
         // 其他
         QrWorkshopTool,
         ImageCompressorTool,
+        ProbabilitySimulatorTool,
     )
 
     private val index: Map<String, Tool> = catalog.associateBy { it.metadata.id }
