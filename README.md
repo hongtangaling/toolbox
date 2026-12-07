@@ -10,7 +10,7 @@
 - Navigation Compose
 - DataStore Preferences（收藏、最近使用）
 - OkHttp（网络请求）+ Coil（远程图片加载）+ Jsoup（HTML 解析）+ ZXing（分享链接二维码）
-- MySQL Connector/J 5.1.49（JDBC 只读浏览 MySQL / MariaDB，兼容 Android）
+- MySQL Connector/J 5.1.49（JDBC 浏览与受控写入 MySQL / MariaDB，兼容 Android）
 - 单模块 + 分层包结构
 
 ## 目录结构
@@ -36,7 +36,7 @@ app/src/main/java/com/al/jmsearcher/
 │   ├── codec/
 │   ├── developer/
 │   ├── device/                      # 远程控屏（MediaProjection + 无障碍手势 + MJPEG）、传感器仪表盘、噪音分贝计
-│   ├── database/                    # 数据库浏览（只读连接 MySQL / MariaDB，分页查看表数据，可保存连接历史）
+│   ├── database/                    # 数据库浏览（MySQL / MariaDB 分页查看、SQL 命令行、受控写入与行编辑）
 │   ├── qr/                          # 二维码工坊（生成 Wi-Fi/联系人/网址二维码，相机或图片识别）
 │   ├── image/                       # 图片压缩、EXIF 查看与清除（读取/剥离元数据，原图不动）
 │   ├── simulate/                    # 概率模拟器（自定义中奖概率，模拟 1/10/50/100 次抽奖）
@@ -327,15 +327,41 @@ Chrome 再试。网页版同样没有 TURN 中转，对称 NAT 网络无法打�
 
 ## 数据库浏览
 
-`tools/database/mysql/` 通过 JDBC 直连 MySQL / MariaDB，只读浏览库里的表与数据：
+`tools/database/mysql/` 通过 JDBC 直连 MySQL / MariaDB，浏览库里的表与数据，
+并提供默认关闭、需要逐条确认的受控写入：
 
 - **连接**：填写主机、端口、数据库名、账号和密码，可选择是否启用 SSL。
   驱动使用 **MySQL Connector/J 5.1.49**：8.x 版依赖 Android 上不存在的
   `java.sql.SQLType`，连接时会直接崩溃；5.1 版无需额外 desugaring，
   并已实测可用 `caching_sha2_password` 登录 MySQL 8.0。
-- **只读**：应用只执行 `SELECT`、`SHOW` 与 `information_schema` 查询，
-  不提供任意 SQL 输入，不会写入或修改数据库。建议单独创建只有 `SELECT`
-  权限的账号。
+- **默认只读**：表浏览的 SQL 由应用生成；SQL 命令行默认只执行校验过的单条
+  只读查询。写入需要用户显式开启「允许写入」并确认，关闭命令行、关闭写入开关
+  或断开连接都会立即复位为只读。
+- **SQL 命令行**：连接后点「SQL 命令行」，进入仿终端的黑色命令行窗口，可手动
+  输入 `SELECT` / `SHOW` / `DESCRIBE` / `EXPLAIN`，支持 JOIN、子查询等多表查询。
+  - **回车执行**：输入框里按 Enter 直接运行，Shift+Enter 换行；软键盘上的发送键
+    也可以执行。
+  - **终端历史**：命令和结果按执行顺序追加在同一个黑色窗口里，保留最近 20 条，
+    自动滚动到最新输出；成功结果显示行数、耗时，错误显示红色 `ERROR`。
+  - **放大横屏**：点右上角的放大按钮，可把终端全屏并切换为横屏，适合查看宽表；
+    退出后恢复原来的屏幕方向。
+  结果表格同样使用深色终端配色，列头会标出来源表；单次最多返回 500 行、
+  15 秒超时，可随时点「停止」。
+- **命令行写入**：开启「允许写入」后可执行单条 `INSERT` / `UPDATE` / `DELETE`。
+  每条语句执行前都会弹窗显示完整 SQL；`UPDATE` / `DELETE` 未检测到顶层
+  `WHERE` 时，还必须额外勾选「我确认要对整张表执行此操作」。写操作使用显式
+  事务并启用会话级 `sql_safe_updates = 1`，出错自动回滚；成功后显示影响行数、
+  生成的主键与耗时，并刷新表列表和当前页。
+  客户端始终拒绝 DDL、多语句、`INSERT/UPDATE/DELETE IGNORE`、
+  `ON DUPLICATE KEY UPDATE`、系统库（`mysql` / `information_schema` /
+  `performance_schema` / `sys`）、`INTO OUTFILE/DUMPFILE`、加锁查询、
+  `EXPLAIN ANALYZE` 和 MySQL 可执行注释 `/*! ... */`。如果连接的数据库本身
+  就是系统库，写入开关和行级编辑会被直接禁用，避免用不带库名前缀的语句绕过检查。
+- **行级编辑**：在表数据页开启「行编辑」后可新增、修改、删除单行。仅支持有
+  主键的普通表，视图、无主键表以及主键含二进制类型的表会被拒绝。所有写操作
+  都使用参数化 SQL 按完整主键定位；修改和删除必须恰好影响 1 行，否则回滚并
+  报错。自动递增、数据库生成、`on update` 和二进制字段不会放进表单；留空且
+  有默认值的字段交给数据库使用默认值。
 - **表列表**：列出当前数据库的表和视图，显示估算行数与注释，可按表名 / 注释筛选。
   视图不显示行数（`information_schema` 对视图恒为 0）。点击表名进入数据页。
 - **表结构**：在表数据页右上角切换「数据 / 结构」。结构页从
@@ -355,8 +381,12 @@ Chrome 再试。网页版同样没有 TURN 中转，对称 NAT 网络无法打�
   后即丢弃。只有用户主动开启「记住密码」时，才会用 Android Keystore 中不可
   导出的 AES-GCM 密钥加密后随历史记录保存；选中已记住密码的记录会直接连接，
   没有保存密码的记录则只填入表单并聚焦密码框。
+- **权限建议**：只读浏览时使用只有 `SELECT` 权限的账号；确需写入时，单独使用
+  只授予目标表 `INSERT` / `UPDATE` / `DELETE` 权限的账号，并先备份数据。不要把
+  数据库端口直接暴露到公网，优先通过内网、VPN 或跳板机访问。
 - **限制**：分页期间数据变化可能导致少量重复或遗漏；表行数是 InnoDB 的估算值；
-  暂不支持 PostgreSQL、SQL Server 等其他数据库。
+  SQL 命令行结果超过 500 行时只显示前 500 行；写入能否成功最终仍由数据库账号
+  权限和表结构决定；暂不支持 PostgreSQL、SQL Server 等其他数据库。
 
 ## 传感器仪表盘
 

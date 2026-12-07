@@ -48,6 +48,48 @@ internal data class MySqlTable(
 internal data class MySqlColumn(
     val name: String,
     val typeName: String,
+    /** SQL 命令行查询时的来源表；浏览单表时为 null。 */
+    val sourceTable: String? = null,
+)
+
+/** SQL 命令行一次查询的结果；最多保留 500 行。 */
+internal data class MySqlQueryResult(
+    val columns: List<MySqlColumn>,
+    val rows: List<List<MySqlCell>>,
+    val truncated: Boolean,
+    val elapsedMs: Long,
+)
+
+/** SQL 命令行写入或表数据页行编辑的执行结果。 */
+internal data class MySqlWriteResult(
+    val affectedRows: Int,
+    val generatedKeys: List<String> = emptyList(),
+    val elapsedMs: Long = 0L,
+)
+
+internal enum class MySqlConsoleEntryState { Running, Success, Error }
+
+/**
+ * SQL 终端里的一条记录：用户输入的命令 + 该命令的执行结果。
+ *
+ * 命令按执行顺序保留，像终端窗口一样逐条追加，而不是只显示最后一次结果。
+ */
+internal data class MySqlConsoleEntry(
+    val id: Long,
+    val sql: String,
+    val state: MySqlConsoleEntryState = MySqlConsoleEntryState.Running,
+    val result: MySqlQueryResult? = null,
+    val writeResult: MySqlWriteResult? = null,
+    val error: String? = null,
+    val canceled: Boolean = false,
+)
+
+/** 一行数据的主键值；用于精确地更新或删除单行。 */
+internal data class MySqlRowKey(
+    val column: String,
+    /** 从数据库读取的完整值，不是界面上的截断预览。 */
+    val value: String,
+    val typeName: String,
 )
 
 internal data class MySqlCell(
@@ -72,6 +114,24 @@ internal data class MySqlSchemaColumn(
     val comment: String?,
 ) {
     val isPrimaryKey: Boolean get() = key.equals("PRI", ignoreCase = true)
+
+    /** 去掉长度、unsigned 等修饰后的基础类型。 */
+    val baseType: String
+        get() = typeName.substringBefore('(').substringBefore(' ').lowercase()
+
+    val isAutoIncrement: Boolean
+        get() = extra?.contains("auto_increment", ignoreCase = true) == true
+
+    /** 虚拟列、存储列以及由数据库生成的默认值。 */
+    val isGenerated: Boolean
+        get() = extra?.contains("generated", ignoreCase = true) == true
+
+    /** UPDATE CURRENT_TIMESTAMP 之类的数据库自动维护字段。 */
+    val hasOnUpdateClause: Boolean
+        get() = extra?.contains("on update", ignoreCase = true) == true
+
+    val isBinaryType: Boolean
+        get() = baseType in BINARY_TYPES
 }
 
 internal data class MySqlPage(
@@ -80,6 +140,59 @@ internal data class MySqlPage(
     val offset: Int,
     val pageSize: Int,
     val hasMore: Boolean,
+    /** 与 [rows] 一一对应的主键值；仅开启行编辑并成功读取时非空。 */
+    val rowKeys: List<List<MySqlRowKey>> = emptyList(),
+)
+
+internal enum class MySqlRowEditMode { Insert, Edit }
+
+/** 行编辑表单中的一个字段。 */
+internal data class MySqlFormField(
+    val name: String,
+    val typeName: String,
+    val nullable: Boolean,
+    /** information_schema 中的默认值；新增时留空可让数据库使用默认值。 */
+    val defaultValue: String? = null,
+    val value: String = "",
+    val isNull: Boolean = false,
+    /** 打开表单时的值，用于只提交真正修改过的字段。 */
+    val originalValue: String = "",
+    val originalIsNull: Boolean = false,
+)
+
+/** 表数据页当前打开的新增/编辑表单。 */
+internal data class MySqlRowEditorState(
+    val mode: MySqlRowEditMode,
+    val tableName: String,
+    val fields: List<MySqlFormField>,
+    /** 编辑时用于 WHERE 的主键；新增时为空。 */
+    val keys: List<MySqlRowKey> = emptyList(),
+    /** 需要提示用户但仍可提交的字段，例如不会出现在表单里的自动列。 */
+    val note: String? = null,
+)
+
+/** 绑定到 PreparedStatement 的字符串值与对应的数据库类型。 */
+internal data class MySqlWriteValue(
+    val text: String?,
+    val typeName: String,
+)
+
+private val BINARY_TYPES = setOf(
+    "binary",
+    "varbinary",
+    "tinyblob",
+    "blob",
+    "mediumblob",
+    "longblob",
+    "bit",
+    "geometry",
+    "point",
+    "linestring",
+    "polygon",
+    "multipoint",
+    "multilinestring",
+    "multipolygon",
+    "geometrycollection",
 )
 
 internal class MySqlException(message: String) : Exception(message)
