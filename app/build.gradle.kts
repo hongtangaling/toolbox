@@ -70,6 +70,8 @@ dependencies {
     implementation(libs.jsoup)
     // EXIF 工具：读取照片元数据（GPS、相机、拍摄参数）
     implementation(libs.androidx.exifinterface)
+    // MySQL 只读浏览器：使用兼容 Android 的 Connector/J 5.1
+    implementation(libs.mysql.connector.java)
 
     // 网络抓包：VpnService 内的用户态 TCP/IP 栈（gVisor）与 SOCKS5 转发
     implementation(libs.tun2socks)

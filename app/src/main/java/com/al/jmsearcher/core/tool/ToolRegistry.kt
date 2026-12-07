@@ -2,6 +2,7 @@ package com.al.jmsearcher.core.tool
 
 import com.al.jmsearcher.tools.codec.Base64Tool
 import com.al.jmsearcher.tools.codec.UrlCodecTool
+import com.al.jmsearcher.tools.database.mysql.MySqlBrowserTool
 import com.al.jmsearcher.tools.developer.JsonFormatterTool
 import com.al.jmsearcher.tools.device.noise.NoiseMeterTool
 import com.al.jmsearcher.tools.device.remote.RemoteControlTool
@@ -39,6 +40,7 @@ object ToolRegistry {
         UrlCodecTool,
         // 开发
         JsonFormatterTool,
+        MySqlBrowserTool,
         // 网络
         MagnetPreviewTool,
         JmQueryTool,
