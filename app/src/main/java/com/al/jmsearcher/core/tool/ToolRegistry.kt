@@ -3,10 +3,12 @@ package com.al.jmsearcher.core.tool
 import com.al.jmsearcher.tools.codec.Base64Tool
 import com.al.jmsearcher.tools.codec.UrlCodecTool
 import com.al.jmsearcher.tools.developer.JsonFormatterTool
+import com.al.jmsearcher.tools.device.noise.NoiseMeterTool
 import com.al.jmsearcher.tools.device.remote.RemoteControlTool
 import com.al.jmsearcher.tools.device.sensors.SensorDashboardTool
 import com.al.jmsearcher.tools.image.ImageCompressorTool
 import com.al.jmsearcher.tools.network.capture.PacketCaptureTool
+import com.al.jmsearcher.tools.network.diagnostics.NetworkDiagnosticsTool
 import com.al.jmsearcher.tools.network.fileshare.LanFileShareTool
 import com.al.jmsearcher.tools.network.jm.JmQueryTool
 import com.al.jmsearcher.tools.network.magnet.MagnetPreviewTool
@@ -41,11 +43,13 @@ object ToolRegistry {
         PacketCaptureTool,
         LanWakeTool,
         PortScanTool,
+        NetworkDiagnosticsTool,
         WebGrabberTool,
         LanFileShareTool,
         // 设备
         RemoteControlTool,
         SensorDashboardTool,
+        NoiseMeterTool,
         // 其他
         QrWorkshopTool,
         ImageCompressorTool,

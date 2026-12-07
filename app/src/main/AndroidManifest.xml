@@ -11,6 +11,12 @@
         android:name="android.hardware.camera"
         android:required="false" />
 
+    <!-- 噪音分贝计：实时读取麦克风，仅在内存中计算，不保存录音 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
     <!-- 局域网唤醒：组播扫描（SSDP/mDNS）与读取当前网络广播地址 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
