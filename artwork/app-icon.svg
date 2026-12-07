@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#111E33"/>
+      <stop offset="0.5" stop-color="#0B1524"/>
+      <stop offset="1" stop-color="#0A2A2B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="54" cy="60" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#14B8A6" stop-opacity="0.30"/>
+      <stop offset="0.55" stop-color="#14B8A6" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#14B8A6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="body" x1="54" y1="54" x2="54" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5EEAD4"/>
+      <stop offset="1" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="lid" x1="54" y1="42" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#CCFBF1"/>
+      <stop offset="1" stop-color="#5EEAD4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 背景：深海军蓝到墨绿，中部带一层青绿光晕 -->
+  <rect width="108" height="108" fill="url(#bg)"/>
+  <rect width="108" height="108" fill="url(#glow)"/>
+
+  <!-- 工具箱提手：方折造型，避免被误认为挂锁 -->
+  <path d="M43 45 V35 Q43 30 48 30 H60 Q65 30 65 35 V45"
+        fill="none" stroke="#FCD34D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 箱体与箱盖 -->
+  <rect x="28" y="54" width="52" height="30" rx="7" fill="url(#body)"/>
+  <rect x="24" y="43" width="60" height="14" rx="4" fill="url(#lid)"/>
+  <path d="M28 57 H80" fill="none" stroke="#0B1220" stroke-width="1.6" stroke-opacity="0.30"/>
+
+  <!-- 箱盖锁扣 -->
+  <rect x="33" y="53" width="5" height="7" rx="2" fill="#FCD34D"/>
+  <rect x="70" y="53" width="5" height="7" rx="2" fill="#FCD34D"/>
+
+  <!-- 箱体正面的放大镜徽标：搜索 + 工具 -->
+  <circle cx="54" cy="68" r="8.2" fill="#0B1220" stroke="#FCD34D" stroke-width="3.6"/>
+  <path d="M49.5 64.8 A6 6 0 0 1 53.6 62.7"
+        fill="none" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M60.2 74.2 L65.2 79.2"
+        fill="none" stroke="#FCD34D" stroke-width="4.4" stroke-linecap="round"/>
+</svg>

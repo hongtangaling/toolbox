@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <!-- 单色层：工具箱剪影。先用负空间挖出放大镜外形，再放回缩小版徽标，
+       形成清晰的镂空轮廓，适配 Android 13+ 主题图标。 -->
+  <path d="M43 45 V35 Q43 30 48 30 H60 Q65 30 65 35 V45"
+        fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="24" y="43" width="60" height="14" rx="4" fill="#FFFFFF"/>
+  <path fill="#FFFFFF" fill-rule="evenodd"
+        d="M35 54 H73 A7 7 0 0 1 80 61 V77 A7 7 0 0 1 73 84 H35 A7 7 0 0 1 28 77 V61 A7 7 0 0 1 35 54 Z
+           M46.93 75.07 L59.88 79.12 A3.7 3.7 0 0 0 65.12 73.88 L61.07 60.93 A10 10 0 1 0 46.93 75.07 Z"/>
+  <!-- 镂空内部的缩小徽标 -->
+  <circle cx="54" cy="68" r="6.8" fill="#FFFFFF"/>
+  <path d="M57.8 71.8 L60.5 74.5"
+        fill="none" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>
+</svg>

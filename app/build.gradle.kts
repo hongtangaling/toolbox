@@ -72,6 +72,8 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     // MySQL 只读浏览器：使用兼容 Android 的 Connector/J 5.1
     implementation(libs.mysql.connector.java)
+    // SSH 远程终端：mwiede 维护的 JSch，支持现代密钥交换与 RSA-SHA2
+    implementation(libs.jsch)
 
     // 网络抓包：VpnService 内的用户态 TCP/IP 栈（gVisor）与 SOCKS5 转发
     implementation(libs.tun2socks)
