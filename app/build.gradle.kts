@@ -68,6 +68,8 @@ dependencies {
     implementation(libs.coil.compose)
     // 网页抓取：解析 HTML、提取正文与图片地址
     implementation(libs.jsoup)
+    // EXIF 工具：读取照片元数据（GPS、相机、拍摄参数）
+    implementation(libs.androidx.exifinterface)
 
     // 网络抓包：VpnService 内的用户态 TCP/IP 栈（gVisor）与 SOCKS5 转发
     implementation(libs.tun2socks)

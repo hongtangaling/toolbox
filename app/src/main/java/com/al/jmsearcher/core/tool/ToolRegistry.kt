@@ -7,6 +7,7 @@ import com.al.jmsearcher.tools.device.noise.NoiseMeterTool
 import com.al.jmsearcher.tools.device.remote.RemoteControlTool
 import com.al.jmsearcher.tools.device.sensors.SensorDashboardTool
 import com.al.jmsearcher.tools.image.ImageCompressorTool
+import com.al.jmsearcher.tools.image.exif.ExifTool
 import com.al.jmsearcher.tools.network.capture.PacketCaptureTool
 import com.al.jmsearcher.tools.network.diagnostics.NetworkDiagnosticsTool
 import com.al.jmsearcher.tools.network.fileshare.LanFileShareTool
@@ -54,6 +55,7 @@ object ToolRegistry {
         // 其他
         QrWorkshopTool,
         ImageCompressorTool,
+        ExifTool,
         ProbabilitySimulatorTool,
     )
 

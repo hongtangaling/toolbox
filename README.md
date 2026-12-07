@@ -36,7 +36,7 @@ app/src/main/java/com/al/jmsearcher/
 │   ├── developer/
 │   ├── device/                      # 远程控屏（MediaProjection + 无障碍手势 + MJPEG）、传感器仪表盘、噪音分贝计
 │   ├── qr/                          # 二维码工坊（生成 Wi-Fi/联系人/网址二维码，相机或图片识别）
-│   ├── image/                       # 图片压缩（质量 + 长边，原图不动，另存相册）
+│   ├── image/                       # 图片压缩、EXIF 查看与清除（读取/剥离元数据，原图不动）
 │   ├── simulate/                    # 概率模拟器（自定义中奖概率，模拟 1/10/50/100 次抽奖）
 │   └── network/                     # 磁力链预览、JMid 查询、免 Root 抓包（本机/内网代理）、局域网唤醒、内网端口扫描、网络诊断（DNS/Ping/TCP/响应头）、网页抓取（单页正文/图片）、文件分享（局域网/公网 IPv6/P2P 直连）
 └── ui/
@@ -300,6 +300,28 @@ Chrome 再试。网页版同样没有 TURN 中转，对称 NAT 网络无法打�
   同名文件自动追加 `(1)`、`(2)`，不会覆盖已有照片。
 - **EXIF**：Android 10+ 解码时由 `ImageDecoder` 自动应用旋转；旧系统走
   `BitmapFactory`，不处理 EXIF 方向。
+
+## EXIF 查看与清除
+
+`tools/image/exif/` 读取照片里的元数据，并生成一份去掉元数据的副本；原图只读不写：
+
+- **选图**：使用系统照片选择器（`PickVisualMedia`），只拿到用户选中的那一张，
+  不申请读取整个相册的权限。支持 JPEG、PNG、WebP 与 HEIC/HEIF。
+- **查看**：按「图像 / 相机与镜头 / 拍摄参数 / 作者与版权 / 位置信息」分组展示
+  尺寸、方向、机型、镜头、软件、拍摄时间（带时区）、曝光、光圈、ISO、焦距、
+  等效焦距、闪光灯、白平衡、作者、版权、GPS 经纬度、海拔、定位时间与定位方式。
+  检测到 GPS 时页面会单独提示，避免误分享原图。
+- **清除**：JPEG、PNG、WebP 在方向正常时按容器无损剥离——JPEG 去掉 APP1（EXIF/XMP）、
+  APP13（IPTC）、COM 与 MPF，保留 JFIF、ICC 色彩配置和像素数据；PNG 去掉
+  `tEXt`/`zTXt`/`iTXt`/`eXIf`/`tIME` 块；WebP 去掉 `EXIF`/`XMP ` 块并清除 VP8X 标志位。
+  带旋转标记的图片无法只删元数据（方向本身就在元数据里），会按当前方向重新编码为
+  JPEG（质量 95）；HEIC/HEIF 同样转为 JPEG。
+- **保存**：副本写到「图片/ToolBox 去元数据」。Android 10+ 通过 `MediaStore`
+  （`IS_PENDING`）写入，不需要存储权限；Android 9 及以下需要
+  `WRITE_EXTERNAL_STORAGE` 并触发媒体扫描。同名文件自动追加 `(1)`、`(2)`。
+- **复查**：保存前用 `ExifInterface` 重新读取输出文件，确认常见 EXIF 标签与 GPS
+  都已被移除，结果卡片显示「复查通过 / 复查未通过」。
+- 动态照片附带的视频、缩略图和尾随数据不会保留；所有处理都在本机完成，不上传图片。
 
 ## 传感器仪表盘
 
