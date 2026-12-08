@@ -139,6 +139,73 @@ class SftpModelsTest {
     }
 
     @Test
+    fun `路径输入支持绝对路径家目录与相对路径`() {
+        assertNull(resolveSftpPathInput("/home/app", "  "))
+        assertEquals("/var/log", resolveSftpPathInput("/home/app", "/var/log/"))
+        assertEquals("/home/app/sub", resolveSftpPathInput("/home/app", "sub"))
+        assertEquals("/home", resolveSftpPathInput("/home/app", ".."))
+        assertEquals("/home/app/a/b", resolveSftpPathInput("/home/app", "./a/../a/b"))
+        assertEquals("~/logs", resolveSftpPathInput("/home/app", " ~/logs "))
+        assertEquals("~", resolveSftpPathInput("/home/app", "~"))
+    }
+
+    @Test
+    fun `常见图片魔数识别`() {
+        val png = byteArrayOf(
+            0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(),
+            0x0D, 0x0A, 0x1A, 0x0A,
+        )
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val gif = "GIF89a".toByteArray(Charsets.US_ASCII)
+        val webp = "RIFF1234WEBPVP8 ".toByteArray(Charsets.US_ASCII)
+        val bmp = byteArrayOf('B'.code.toByte(), 'M'.code.toByte(), 0, 0)
+        val text = "hello sftp".toByteArray(Charsets.US_ASCII)
+
+        assertTrue(looksLikePreviewImage(png))
+        assertTrue(looksLikePreviewImage(jpeg))
+        assertTrue(looksLikePreviewImage(gif))
+        assertTrue(looksLikePreviewImage(webp))
+        assertTrue(looksLikePreviewImage(bmp))
+        assertFalse(looksLikePreviewImage(text))
+        assertFalse(looksLikePreviewImage(ByteArray(0)))
+    }
+
+    @Test
+    fun `文本预览解码 UTF-8 与 GBK 并拒绝二进制`() {
+        val utf8 = decodePreviewText("第一行\n第二行".toByteArray(Charsets.UTF_8))
+        assertEquals("第一行\n第二行", utf8?.text)
+        assertFalse(utf8?.truncated ?: true)
+
+        val gbkBytes = byteArrayOf(0xD6.toByte(), 0xD0.toByte(), 0xCE.toByte(), 0xC4.toByte())
+        assertEquals("中文", decodePreviewText(gbkBytes)?.text)
+
+        val crlf = decodePreviewText("a\r\nb".toByteArray(Charsets.UTF_8))
+        assertEquals("a\nb", crlf?.text)
+
+        assertNull(decodePreviewText(byteArrayOf(0x00, 0x01, 0x02)))
+        val truncated = decodePreviewText("abcdef".toByteArray(), maxChars = 3)
+        assertEquals("abc", truncated?.text)
+        assertTrue(truncated?.truncated == true)
+    }
+
+    @Test
+    fun `书签序列化往返并过滤非法数据`() {
+        val bookmarks = listOf(
+            SftpBookmark("example.com", 22, "/var/log", 1000L),
+            SftpBookmark("10.0.0.2", 2222, "/home/app", 2000L),
+        )
+        val decoded = decodeSftpBookmarks(encodeSftpBookmarks(bookmarks))
+        assertEquals(bookmarks, decoded)
+
+        assertTrue(decodeSftpBookmarks(null).isEmpty())
+        assertTrue(decodeSftpBookmarks("not json").isEmpty())
+        val invalid = """[{"host":"","port":22,"path":"/x","addedAt":1},
+            {"host":"a","port":0,"path":"/x","addedAt":1},
+            {"host":"a","port":22,"path":"","addedAt":1}]"""
+        assertTrue(decodeSftpBookmarks(invalid).isEmpty())
+    }
+
+    @Test
     fun `SFTP 错误按错误码翻译成中文`() {
         val missing = SftpException(2, "No such file")
         assertEquals("打开目录失败：文件或目录不存在", mapSftpError(missing, "打开目录"))

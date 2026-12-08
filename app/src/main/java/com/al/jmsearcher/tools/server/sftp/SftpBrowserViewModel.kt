@@ -1,6 +1,8 @@
 package com.al.jmsearcher.tools.server.sftp
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
@@ -49,6 +51,8 @@ internal class SftpBrowserViewModel(application: Application) : AndroidViewModel
     private val knownHostStore = SshKnownHostStore(application)
     private val historyStore = SshHistoryStore(application)
     private val downloadStore = SftpDownloadStore(application)
+    private val bookmarkStore = SftpBookmarkStore(application)
+    private var allBookmarks: List<SftpBookmark> = emptyList()
 
     private var connection: SshConnection? = null
     private var sftp: ChannelSftp? = null
@@ -151,12 +155,44 @@ internal class SftpBrowserViewModel(application: Application) : AndroidViewModel
     var clipboard by mutableStateOf<SftpClipboard?>(null)
         private set
 
+    // ---- 常用目录书签 ----
+
+    /** 当前服务器保存的常用目录，切换服务器后自动过滤。 */
+    var bookmarks by mutableStateOf<List<SftpBookmark>>(emptyList())
+        private set
+
+    val isCurrentBookmarked: Boolean
+        get() {
+            val path = normalizeRemotePath(currentPath)
+            return bookmarks.any { normalizeRemotePath(it.path) == path }
+        }
+
+    // ---- 在线预览 ----
+
+    /** 非空表示预览对话框正在显示该文件。 */
+    var previewEntry by mutableStateOf<SftpEntry?>(null)
+        private set
+    var previewLoading by mutableStateOf(false)
+        private set
+    var previewError by mutableStateOf<String?>(null)
+        private set
+    var previewText by mutableStateOf<SftpPreviewText?>(null)
+        private set
+    var previewImage by mutableStateOf<Bitmap?>(null)
+        private set
+
     init {
         viewModelScope.launch {
             knownHostStore.knownHosts.collect { knownHosts = it }
         }
         viewModelScope.launch {
             historyStore.history.collect { history = it }
+        }
+        viewModelScope.launch {
+            bookmarkStore.bookmarks.collect {
+                allBookmarks = it
+                refreshBookmarks()
+            }
         }
     }
 
@@ -394,6 +430,8 @@ internal class SftpBrowserViewModel(application: Application) : AndroidViewModel
         currentPath = "/"
         feedback = null
         clipboard = null
+        closePreview()
+        refreshBookmarks()
 
         password = ""
         privateKeyBytes = null
@@ -441,6 +479,49 @@ internal class SftpBrowserViewModel(application: Application) : AndroidViewModel
     fun navigateUp() {
         if (currentPath == "/") return
         openDirectory(remoteParentPath(currentPath))
+    }
+
+    /** 跳转路径栏 / 书签输入的目录；相对路径按当前目录解析。 */
+    fun navigateToPath(input: String) {
+        val path = resolveSftpPathInput(currentPath, input) ?: return
+        openDirectory(path)
+    }
+
+    fun toggleCurrentBookmark() {
+        val hostKey = serverInfo?.hostKey ?: return
+        val path = normalizeRemotePath(currentPath)
+        val existing = bookmarks.firstOrNull { normalizeRemotePath(it.path) == path }
+        viewModelScope.launch {
+            if (existing != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching { bookmarkStore.remove(existing) }
+                }
+                feedback = SftpFeedback("已取消收藏 $path")
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        bookmarkStore.add(
+                            SftpBookmark(
+                                host = hostKey.host,
+                                port = hostKey.port,
+                                path = path,
+                                addedAt = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                }
+                feedback = SftpFeedback("已收藏 $path")
+            }
+        }
+    }
+
+    fun removeBookmark(bookmark: SftpBookmark) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { bookmarkStore.remove(bookmark) }
+            }
+            feedback = SftpFeedback("已删除书签 ${bookmark.path}")
+        }
     }
 
     fun changeShowHidden(value: Boolean) {
@@ -636,6 +717,53 @@ internal class SftpBrowserViewModel(application: Application) : AndroidViewModel
         if (!transferring) return
         transferCanceled = true
         transferLabel = "正在取消…"
+    }
+
+    // ---------------------------------------------------------------------
+    // 在线预览
+    // ---------------------------------------------------------------------
+
+    /** 读取远程文件到内存并预览；文本按大小截断，图片先降采样再解码。 */
+    fun openPreview(entry: SftpEntry) {
+        if (entry.isDirectory) {
+            feedback = SftpFeedback("文件夹不能预览", true)
+            return
+        }
+        if (previewLoading || transferring || operationRunning) return
+        val channel = sftp ?: return
+
+        previewEntry = entry
+        previewLoading = true
+        previewError = null
+        previewText = null
+        previewImage = null
+
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                channelMutex.withLock {
+                    runCatching { loadPreview(channel, entry) }
+                }
+            }
+            previewLoading = false
+            result.onSuccess { payload ->
+                when (payload) {
+                    is PreviewPayload.Text -> previewText = payload.content
+                    is PreviewPayload.Image -> previewImage = payload.bitmap
+                    is PreviewPayload.Unsupported -> previewError = payload.message
+                }
+            }.onFailure { error ->
+                previewError = mapSftpError(error, "预览")
+                if (!channel.isConnected) markConnectionLost()
+            }
+        }
+    }
+
+    fun closePreview() {
+        previewEntry = null
+        previewLoading = false
+        previewError = null
+        previewText = null
+        previewImage = null
     }
 
     fun delete(entry: SftpEntry) {
@@ -879,6 +1007,7 @@ internal class SftpBrowserViewModel(application: Application) : AndroidViewModel
             connection = client
             sftp = channel
             serverInfo = client.serverInfo
+            refreshBookmarks()
             connecting = false
             pendingHostKey = null
             pendingConfig = null
@@ -966,6 +1095,73 @@ internal class SftpBrowserViewModel(application: Application) : AndroidViewModel
         )
         val list = channel.ls(".")?.toList().orEmpty()
         directory to list
+    }
+
+    /** 只保留当前连接服务器的书签；未连接时清空。 */
+    private fun refreshBookmarks() {
+        val hostKey = serverInfo?.hostKey
+        bookmarks = if (hostKey == null) {
+            emptyList()
+        } else {
+            allBookmarks.filter { bookmark ->
+                bookmark.host.equals(hostKey.host, ignoreCase = true) &&
+                    bookmark.port == hostKey.port
+            }
+        }
+    }
+
+    private fun loadPreview(channel: ChannelSftp, entry: SftpEntry): PreviewPayload {
+        if (entry.size > MAX_PREVIEW_BYTES) {
+            return PreviewPayload.Unsupported(
+                "文件较大（${previewSizeText(entry.size)}），请下载后查看",
+            )
+        }
+        val output = LimitedByteArrayOutputStream(MAX_PREVIEW_BYTES)
+        try {
+            channel.get(entry.path, output)
+        } catch (_: PreviewTooLargeException) {
+            return PreviewPayload.Unsupported(
+                "文件超过 ${MAX_PREVIEW_BYTES / 1024 / 1024} MB，请下载后查看",
+            )
+        }
+        val bytes = output.toByteArray()
+        if (bytes.isEmpty()) return PreviewPayload.Text(SftpPreviewText("", false))
+        if (looksLikePreviewImage(bytes)) {
+            val bitmap = decodePreviewBitmap(bytes)
+                ?: return PreviewPayload.Unsupported("无法解析这张图片，请下载后查看")
+            return PreviewPayload.Image(bitmap)
+        }
+        val text = decodePreviewText(bytes)
+            ?: return PreviewPayload.Unsupported("二进制文件不支持预览，请下载后查看")
+        return PreviewPayload.Text(text)
+    }
+
+    /** 先读取尺寸，再按 2 的幂降采样，避免超大照片占用过多内存。 */
+    private fun decodePreviewBitmap(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= PREVIEW_IMAGE_MAX_DIMENSION ||
+            bounds.outHeight / (sample * 2) >= PREVIEW_IMAGE_MAX_DIMENSION
+        ) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        return runCatching {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        }.getOrNull()
+    }
+
+    private fun previewSizeText(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(
+            java.util.Locale.US,
+            "%.1f MB",
+            bytes / 1024.0 / 1024.0,
+        )
+        bytes >= 1024L -> "${bytes / 1024} KB"
+        else -> "$bytes B"
     }
 
     private fun applyViewOptions() {
@@ -1275,6 +1471,8 @@ internal class SftpBrowserViewModel(application: Application) : AndroidViewModel
         sftp = null
         connection = null
         serverInfo = null
+        refreshBookmarks()
+        closePreview()
         connecting = false
         loading = false
         operationRunning = false
@@ -1345,11 +1543,40 @@ internal class SftpBrowserViewModel(application: Application) : AndroidViewModel
     /** JSch 在进度回调返回 false 后会正常返回，用这个异常把取消信号带出复制流程。 */
     private class TransferCanceledException : Exception("复制已取消")
 
+    /** 预览读取结果：文本、图片或不可预览的说明。 */
+    private sealed interface PreviewPayload {
+        data class Text(val content: SftpPreviewText) : PreviewPayload
+        data class Image(val bitmap: Bitmap) : PreviewPayload
+        data class Unsupported(val message: String) : PreviewPayload
+    }
+
+    /** 超出上限时抛出，阻止把超大文件全部读进内存。 */
+    private class PreviewTooLargeException : IOException("预览文件超过大小上限")
+
+    private class LimitedByteArrayOutputStream(private val limit: Int) :
+        ByteArrayOutputStream() {
+
+        override fun write(b: Int) {
+            ensureCapacityFor(1)
+            super.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            ensureCapacityFor(len)
+            super.write(b, off, len)
+        }
+
+        private fun ensureCapacityFor(extra: Int) {
+            if (size().toLong() + extra > limit) throw PreviewTooLargeException()
+        }
+    }
+
     private companion object {
         const val MAX_LIST_ENTRIES = 3000
         const val MAX_PRIVATE_KEY_BYTES = 128 * 1024
         const val PROGRESS_INTERVAL_MS = 100L
         const val MAX_COPY_ENTRIES = 10_000
         const val MAX_COPY_DEPTH = 64
+        const val PREVIEW_IMAGE_MAX_DIMENSION = 2048
     }
 }

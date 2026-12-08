@@ -2,6 +2,7 @@ package com.al.jmsearcher.tools.server.sftp
 
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.SftpException
+import java.nio.charset.Charset
 
 /** 远程文件列表的排序方式，目录始终排在文件前面。 */
 internal enum class SftpSort(val label: String) {
@@ -44,6 +45,20 @@ internal data class SftpClipboard(
     val path: String,
     val isDirectory: Boolean,
     val mode: SftpClipboardMode,
+)
+
+/** 用户收藏的远程目录，按服务器地址与端口区分，保存在本机 DataStore 中。 */
+internal data class SftpBookmark(
+    val host: String,
+    val port: Int,
+    val path: String,
+    val addedAt: Long,
+)
+
+/** 文本预览结果；[truncated] 表示只显示了文件开头的一部分。 */
+internal data class SftpPreviewText(
+    val text: String,
+    val truncated: Boolean,
 )
 
 /** 判断 [candidate] 是否就是 [ancestor] 或位于其子目录中。 */
@@ -128,6 +143,82 @@ internal fun normalizeRemotePath(path: String): String {
     return "/" + segments.joinToString("/")
 }
 
+/**
+ * 把路径输入框的内容解析成绝对路径，供目录跳转使用。
+ *
+ * 支持绝对路径、`~` 家目录以及相对当前目录的输入；空输入返回 null。
+ */
+internal fun resolveSftpPathInput(currentPath: String, input: String): String? {
+    val trimmed = input.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed == "~" || trimmed.startsWith("~/")) return trimmed
+    val absolute = if (trimmed.startsWith("/")) trimmed else remoteChildPath(currentPath, trimmed)
+    return normalizeRemotePath(absolute)
+}
+
+/** 识别常见图片格式的魔数；用于决定预览时按图片还是文本处理。 */
+internal fun looksLikePreviewImage(bytes: ByteArray): Boolean {
+    if (bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
+        bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte() &&
+        bytes[4] == 0x0D.toByte() && bytes[5] == 0x0A.toByte() &&
+        bytes[6] == 0x1A.toByte() && bytes[7] == 0x0A.toByte()
+    ) {
+        return true
+    }
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+    ) {
+        return true
+    }
+    if (bytes.size >= 6) {
+        val header = String(bytes, 0, 6, Charsets.US_ASCII)
+        if (header == "GIF87a" || header == "GIF89a") return true
+    }
+    if (bytes.size >= 12) {
+        val riff = String(bytes, 0, 4, Charsets.US_ASCII)
+        val webp = String(bytes, 8, 4, Charsets.US_ASCII)
+        if (riff == "RIFF" && webp == "WEBP") return true
+    }
+    return bytes.size >= 2 && bytes[0] == 'B'.code.toByte() && bytes[1] == 'M'.code.toByte()
+}
+
+/**
+ * 把文件内容解码成可显示的文本。
+ *
+ * 含 NUL 或大量控制字符的内容视为二进制并返回 null；优先按 UTF-8 严格解码，
+ * 失败后回退到 GBK，最后以 ISO-8859-1 兜底。超过 [maxChars] 的部分会被截断。
+ */
+internal fun decodePreviewText(
+    bytes: ByteArray,
+    maxChars: Int = MAX_PREVIEW_TEXT_CHARS,
+): SftpPreviewText? {
+    if (bytes.isEmpty()) return SftpPreviewText("", false)
+    val probe = bytes.copyOfRange(0, minOf(bytes.size, PREVIEW_PROBE_BYTES))
+    if (probe.any { it == 0.toByte() }) return null
+    // Byte 是有符号的，高位字节会变成负数，必须先转成无符号值再判断。
+    val controlCount = probe.count { byte ->
+        val value = byte.toInt() and 0xFF
+        value < 0x09 || (value > 0x0D && value < 0x20)
+    }
+    if (controlCount * 20 > probe.size) return null
+
+    val text = decodeStrict(bytes, Charsets.UTF_8)
+        ?: runCatching { Charset.forName("GBK") }.getOrNull()?.let { decodeStrict(bytes, it) }
+        ?: String(bytes, Charsets.ISO_8859_1)
+    val cleaned = text.removePrefix("﻿").replace("\r\n", "\n")
+    if (cleaned.length <= maxChars) return SftpPreviewText(cleaned, truncated = false)
+    return SftpPreviewText(cleaned.take(maxChars), truncated = true)
+}
+
+private fun decodeStrict(bytes: ByteArray, charset: java.nio.charset.Charset): String? = runCatching {
+    charset.newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        .decode(java.nio.ByteBuffer.wrap(bytes))
+        .toString()
+}.getOrNull()
+
 /** 新建 / 重命名时对远程文件名的校验，返回 null 表示合法。 */
 internal fun sftpNameError(name: String): String? = when {
     name.isBlank() -> "名称不能为空"
@@ -211,4 +302,7 @@ internal fun mapSftpError(error: Throwable, action: String): String {
 }
 
 internal const val MAX_SFTP_NAME_LENGTH = 255
+internal const val MAX_PREVIEW_BYTES = 12 * 1024 * 1024
+internal const val MAX_PREVIEW_TEXT_CHARS = 200_000
+private const val PREVIEW_PROBE_BYTES = 8192
 private const val MAX_LOCAL_NAME_LENGTH = 120
