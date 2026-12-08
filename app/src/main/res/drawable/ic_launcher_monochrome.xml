@@ -5,31 +5,29 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- 单色层：工具箱剪影。先用负空间挖出放大镜外形，再放回缩小版徽标，
-         形成清晰的镂空轮廓，适配 Android 13+ 主题图标。 -->
+    <!-- 单色层：放大镜 + 终端提示符，用于 Android 13+ 主题图标 -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M43,45 V35 Q43,30 48,30 H60 Q65,30 65,35 V45"
+        android:pathData="M30,49 a21,21 0 1,0 42,0 a21,21 0 1,0 -42,0"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="8" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M66,64 L74.5,72.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="10.5"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41,40 L49,48 L41,56"
         android:strokeColor="#FFFFFFFF"
         android:strokeWidth="6"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M28,43 H80 A4,4 0 0 1 84,47 V53 A4,4 0 0 1 80,57 H28 A4,4 0 0 1 24,53 V47 A4,4 0 0 1 28,43 Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M35,54 H73 A7,7 0 0 1 80,61 V77 A7,7 0 0 1 73,84 H35 A7,7 0 0 1 28,77 V61 A7,7 0 0 1 35,54 Z M46.93,75.07 L59.88,79.12 A3.7,3.7 0 0 0 65.12,73.88 L61.07,60.93 A10,10 0 1 0 46.93,75.07 Z" />
-
-    <!-- 镂空内部的缩小徽标，让主题图标也能读出放大镜 -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M47.2,68 a6.8,6.8 0 1,0 13.6,0 a6.8,6.8 0 1,0 -13.6,0" />
-    <path
         android:fillColor="#00000000"
-        android:pathData="M57.8,71.8 L60.5,74.5"
+        android:pathData="M53,56 H60"
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="3.4"
+        android:strokeWidth="6"
         android:strokeLineCap="round" />
 </vector>

@@ -6,7 +6,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- 深海军蓝到墨绿的斜向渐变，与应用深色主题一致 -->
+    <!-- 亮色主题背景：白色 -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -16,34 +16,10 @@
                 android:endX="108"
                 android:endY="108">
                 <item
-                    android:color="#FF111E33"
+                    android:color="#FFFFFFFF"
                     android:offset="0" />
                 <item
-                    android:color="#FF0B1524"
-                    android:offset="0.5" />
-                <item
-                    android:color="#FF0A2A2B"
-                    android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- 中心青绿光晕，让前景工具箱更立体 -->
-    <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="radial"
-                android:centerX="54"
-                android:centerY="60"
-                android:gradientRadius="46">
-                <item
-                    android:color="#4D14B8A6"
-                    android:offset="0" />
-                <item
-                    android:color="#1A14B8A6"
-                    android:offset="0.55" />
-                <item
-                    android:color="#0014B8A6"
+                    android:color="#FFF2F6F3"
                     android:offset="1" />
             </gradient>
         </aapt:attr>
