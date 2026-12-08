@@ -2,6 +2,7 @@ package com.al.jmsearcher.tools.server.ssh
 
 import com.jcraft.jsch.Channel
 import com.jcraft.jsch.ChannelExec
+import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
@@ -145,6 +146,39 @@ internal class SshConnection(
             canceled = canceled,
             timedOut = timedOut,
         )
+    }
+
+    /**
+     * 打开一个新的 SFTP 通道。
+     *
+     * 通道与会话绑定，调用方负责在离开页面或连接断开时关闭。服务器没有启用
+     * SFTP 子系统时会抛出可读的错误，而不是笼统的通道失败。
+     */
+    fun openSftp(): ChannelSftp {
+        if (!session.isConnected) {
+            throw SshException("SSH 会话已断开，请重新连接")
+        }
+        val channel = try {
+            session.openChannel("sftp") as ChannelSftp
+        } catch (error: JSchException) {
+            throw SshException("无法打开 SFTP 通道：${mapSshChannelError(error)}", error)
+        }
+        try {
+            channel.connect(CHANNEL_CONNECT_TIMEOUT_MS)
+        } catch (error: JSchException) {
+            runCatching { channel.disconnect() }
+            val message = error.message.orEmpty()
+            val hint = if (
+                message.contains("unknown channel", ignoreCase = true) ||
+                message.contains("not supported", ignoreCase = true)
+            ) {
+                "服务器未启用 SFTP 子系统"
+            } else {
+                "无法打开 SFTP 通道：${mapSshChannelError(error)}"
+            }
+            throw SshException(hint, error)
+        }
+        return channel
     }
 
     fun disconnect() {

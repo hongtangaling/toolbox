@@ -171,7 +171,7 @@ object SshTerminalTool : Tool {
         }
 
         viewModel.pendingHostKey?.let { pending ->
-            HostKeyConfirmDialog(
+            SshHostKeyConfirmDialog(
                 pending = pending,
                 onConfirm = viewModel::confirmPendingHostKey,
                 onDismiss = viewModel::cancelPendingHostKey,
@@ -1155,110 +1155,6 @@ private fun SecurityNotesCard() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-}
-
-@Composable
-private fun HostKeyConfirmDialog(
-    pending: SshPendingHostKey,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val changed = pending.isChanged
-    var acknowledged by remember(pending.hostKey.identity, pending.hostKey.keyBase64) {
-        mutableStateOf(!changed)
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Outlined.WarningAmber,
-                contentDescription = null,
-                tint = if (changed) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
-            )
-        },
-        title = {
-            Text(if (changed) "服务器指纹已变化" else "确认服务器指纹")
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "${pending.hostKey.host}:${pending.hostKey.port}",
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "算法：${pending.hostKey.algorithm}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SelectionContainer {
-                    Text(
-                        text = pending.hostKey.fingerprint,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Text(
-                    text = if (changed) {
-                        "已保存的指纹与本次连接不同。可能是服务器重装或更换了主机密钥，" +
-                            "也可能是中间人攻击。请先通过其他可信渠道核对指纹。"
-                    } else {
-                        "请与服务器管理员提供的指纹核对。确认后会将该公钥保存在本机，" +
-                            "以后指纹变化将阻止连接。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (changed) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                if (changed) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { acknowledged = !acknowledged },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = acknowledged,
-                            onCheckedChange = { acknowledged = it },
-                        )
-                        Text(
-                            text = "我已确认这是自己的服务器，并接受新指纹",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                enabled = acknowledged,
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = if (changed) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                ),
-            ) {
-                Text(if (changed) "仍然信任并连接" else "信任并连接")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        },
-    )
 }
 
 // ---------------------------------------------------------------------------
