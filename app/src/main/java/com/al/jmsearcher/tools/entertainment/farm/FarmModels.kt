@@ -10,6 +10,7 @@ import kotlin.random.Random
  * 生长时间按真实时间计算，离开页面或退出应用后仍会继续生长。
  * 时长按挂机节奏设计：短作物 1 小时，长作物 45 小时，
  * 适合一天打开一两次收一轮，而不是一直盯着屏幕。
+ * 售价约为种子成本的 3.6~4.9 倍，收一轮就能明显看到金币增长。
  *
  * [frames] 是从种子到成熟的 6 帧像素图，来自 CC0 素材 Crop Spritesheet。
  */
@@ -25,7 +26,7 @@ internal enum class CropType(
         id = "turnip",
         displayName = "萝卜",
         seedCost = 10,
-        sellPrice = 24,
+        sellPrice = 36,
         growMillis = 3_600_000L,
         frames = listOf(
             R.drawable.farm_turnip_0,
@@ -40,7 +41,7 @@ internal enum class CropType(
         id = "wheat",
         displayName = "小麦",
         seedCost = 25,
-        sellPrice = 60,
+        sellPrice = 90,
         growMillis = 10_800_000L,
         frames = listOf(
             R.drawable.farm_wheat_0,
@@ -55,7 +56,7 @@ internal enum class CropType(
         id = "tomato",
         displayName = "番茄",
         seedCost = 60,
-        sellPrice = 150,
+        sellPrice = 225,
         growMillis = 21_600_000L,
         frames = listOf(
             R.drawable.farm_tomato_0,
@@ -70,7 +71,7 @@ internal enum class CropType(
         id = "corn",
         displayName = "玉米",
         seedCost = 120,
-        sellPrice = 320,
+        sellPrice = 480,
         growMillis = 36_000_000L,
         frames = listOf(
             R.drawable.farm_corn_0,
@@ -85,7 +86,7 @@ internal enum class CropType(
         id = "strawberry",
         displayName = "草莓",
         seedCost = 200,
-        sellPrice = 560,
+        sellPrice = 840,
         growMillis = 54_000_000L,
         frames = listOf(
             R.drawable.farm_strawberry_0,
@@ -100,7 +101,7 @@ internal enum class CropType(
         id = "grapes",
         displayName = "葡萄",
         seedCost = 320,
-        sellPrice = 920,
+        sellPrice = 1_380,
         growMillis = 72_000_000L,
         frames = listOf(
             R.drawable.farm_grapes_0,
@@ -115,7 +116,7 @@ internal enum class CropType(
         id = "pineapple",
         displayName = "菠萝",
         seedCost = 500,
-        sellPrice = 1_500,
+        sellPrice = 2_250,
         growMillis = 108_000_000L,
         frames = listOf(
             R.drawable.farm_pineapple_0,
@@ -130,7 +131,7 @@ internal enum class CropType(
         id = "sunflower",
         displayName = "向日葵",
         seedCost = 800,
-        sellPrice = 2_600,
+        sellPrice = 3_900,
         growMillis = 162_000_000L,
         frames = listOf(
             R.drawable.farm_sunflower_0,
