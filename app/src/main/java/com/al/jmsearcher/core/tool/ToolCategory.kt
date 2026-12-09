@@ -1,6 +1,7 @@
 package com.al.jmsearcher.core.tool
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Language
@@ -25,5 +26,6 @@ enum class ToolCategory(
     TIME("时间", Icons.Outlined.Schedule),
     NETWORK("网络", Icons.Outlined.Language),
     DEVICE("设备", Icons.Outlined.Devices),
+    ENTERTAINMENT("娱乐", Icons.Outlined.AutoAwesome),
     OTHER("其他", Icons.Outlined.Widgets),
 }

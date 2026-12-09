@@ -135,7 +135,7 @@ private fun categoryAccent(category: ToolCategory): Pair<Color, Color> =
             MaterialTheme.colorScheme.secondaryContainer to
                 MaterialTheme.colorScheme.onSecondaryContainer
 
-        ToolCategory.DEVELOPER, ToolCategory.DEVICE ->
+        ToolCategory.DEVELOPER, ToolCategory.DEVICE, ToolCategory.ENTERTAINMENT ->
             MaterialTheme.colorScheme.tertiaryContainer to
                 MaterialTheme.colorScheme.onTertiaryContainer
     }

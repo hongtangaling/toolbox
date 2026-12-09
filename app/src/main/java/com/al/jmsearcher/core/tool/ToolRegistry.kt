@@ -7,6 +7,7 @@ import com.al.jmsearcher.tools.developer.JsonFormatterTool
 import com.al.jmsearcher.tools.device.noise.NoiseMeterTool
 import com.al.jmsearcher.tools.device.remote.RemoteControlTool
 import com.al.jmsearcher.tools.device.sensors.SensorDashboardTool
+import com.al.jmsearcher.tools.entertainment.tarot.TarotTool
 import com.al.jmsearcher.tools.image.ImageCompressorTool
 import com.al.jmsearcher.tools.image.exif.ExifTool
 import com.al.jmsearcher.tools.network.capture.PacketCaptureTool
@@ -58,6 +59,8 @@ object ToolRegistry {
         RemoteControlTool,
         SensorDashboardTool,
         NoiseMeterTool,
+        // 娱乐
+        TarotTool,
         // 其他
         QrWorkshopTool,
         ImageCompressorTool,
