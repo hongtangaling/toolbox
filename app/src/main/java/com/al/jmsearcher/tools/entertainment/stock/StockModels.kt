@@ -502,6 +502,9 @@ internal data class TradeTick(
  *
  * [contractSize] 是每 1 个交易单位包含的标的数量：期权 1 张对应 100 份
  * 标的，外汇 1 手对应 10 单位货币；股票、基金等品种为 1。
+ * [lotSize] 是买入的最小交易单位：A 股、B 股、场内基金与 REITs 为 100，
+ * 可转债为 10；[minBuyQuantity] 是最低买入数量，科创板单独按 200 股起、
+ * 之后 1 股递增。卖出不受整手限制，方便处理送转产生的零股。
  * [marginEligible] / [shortEligible] 表示能否融资买入、融券卖出。
  * 期权用 [optionStrike] / [optionIsCall] 描述行权价与方向，当月到期后
  * 自动结算；逆回购用 [annualRate] 表示模拟年化利率。
@@ -522,6 +525,20 @@ internal enum class StockAsset(
     val tPlusOne: Boolean,
     val leverage: Int = 1,
     val contractSize: Int = 1,
+    /** 买入的最小交易单位（一手）。 */
+    val lotSize: Int = when {
+        category == AssetCategory.STOCK -> when (market) {
+            "美股", "科创板" -> 1
+            else -> 100
+        }
+        category == AssetCategory.FUND ||
+            category == AssetCategory.METAL ||
+            category == AssetCategory.REIT -> 100
+        category == AssetCategory.BOND -> 10
+        else -> 1
+    },
+    /** 最低买入数量；科创板 200 股起、之后 1 股递增。 */
+    val minBuyQuantity: Int = if (market == "科创板") 200 else lotSize,
     val marginEligible: Boolean = false,
     val shortEligible: Boolean = false,
     val optionStrike: Double? = null,
@@ -554,7 +571,7 @@ internal enum class StockAsset(
         volatility = 0.012,
         riskLabel = "中低",
         unit = "份",
-        note = "一篮子大盘蓝筹，波动相对平稳；T+1，可融资融券",
+        note = "一篮子大盘蓝筹，每手 100 份；T+1，可融资融券",
         dailyLimit = 0.10,
         tPlusOne = true,
         marginEligible = true,
@@ -571,7 +588,7 @@ internal enum class StockAsset(
         volatility = 0.028,
         riskLabel = "中高",
         unit = "份",
-        note = "场内配置海外科技股，支持 T+0",
+        note = "场内配置海外科技股，每手 100 份；支持 T+0",
         dailyLimit = 0.10,
         tPlusOne = false,
     ),
@@ -586,7 +603,7 @@ internal enum class StockAsset(
         volatility = 0.030,
         riskLabel = "中",
         unit = "股",
-        note = "虚构的消费电子公司，1 股起买；T+1，可融资融券",
+        note = "虚构的消费电子公司，每手 100 股；T+1，可融资融券",
         dailyLimit = 0.10,
         tPlusOne = true,
         marginEligible = true,
@@ -603,7 +620,7 @@ internal enum class StockAsset(
         volatility = 0.034,
         riskLabel = "中",
         unit = "股",
-        note = "虚构的高端制造企业，周期波动明显；T+1，可融资融券",
+        note = "虚构的高端制造企业，每手 100 股；T+1，可融资融券",
         dailyLimit = 0.10,
         tPlusOne = true,
         marginEligible = true,
@@ -620,7 +637,7 @@ internal enum class StockAsset(
         volatility = 0.055,
         riskLabel = "高",
         unit = "股",
-        note = "虚构的半导体题材，涨跌幅上限 20%；T+1，可融资融券",
+        note = "虚构的半导体题材，200 股起买、1 股递增，涨跌幅上限 20%；T+1，可融资融券",
         dailyLimit = 0.20,
         tPlusOne = true,
         marginEligible = true,
@@ -637,7 +654,7 @@ internal enum class StockAsset(
         volatility = 0.040,
         riskLabel = "中高",
         unit = "股",
-        note = "虚构的港股公司，不设涨跌停，支持 T+0",
+        note = "虚构的港股公司，每手 100 股，不设涨跌停，支持 T+0",
         dailyLimit = 0.0,
         tPlusOne = false,
     ),
@@ -667,7 +684,7 @@ internal enum class StockAsset(
         volatility = 0.035,
         riskLabel = "高",
         unit = "张",
-        note = "兼具债性与股性，涨跌幅上限 20%，支持 T+0",
+        note = "兼具债性与股性，10 张一手，涨跌幅上限 20%，支持 T+0",
         dailyLimit = 0.20,
         tPlusOne = false,
     ),
@@ -698,7 +715,7 @@ internal enum class StockAsset(
         volatility = 0.015,
         riskLabel = "中低",
         unit = "份",
-        note = "跟踪金价，通常作为避险配置；T+0",
+        note = "跟踪金价，每手 100 份，通常作为避险配置；T+0",
         dailyLimit = 0.10,
         tPlusOne = false,
     ),
@@ -713,7 +730,7 @@ internal enum class StockAsset(
         volatility = 0.018,
         riskLabel = "中低",
         unit = "份",
-        note = "偏收租型资产，价格相对平稳；T+1",
+        note = "偏收租型资产，每手 100 份，价格相对平稳；T+1",
         dailyLimit = 0.10,
         tPlusOne = true,
     ),
@@ -728,7 +745,7 @@ internal enum class StockAsset(
         volatility = 0.028,
         riskLabel = "中",
         unit = "股",
-        note = "美元计价的沪市 B 股，模拟盘按 1:7 折算成金币；T+1",
+        note = "美元计价的沪市 B 股，每手 100 股，按 1:7 折算成金币；T+1",
         dailyLimit = 0.10,
         tPlusOne = true,
     ),
@@ -743,7 +760,7 @@ internal enum class StockAsset(
         volatility = 0.026,
         riskLabel = "中",
         unit = "股",
-        note = "港币计价的深市 B 股，模拟盘按 1:0.9 折算成金币；T+1",
+        note = "港币计价的深市 B 股，每手 100 股，按 1:0.9 折算成金币；T+1",
         dailyLimit = 0.10,
         tPlusOne = true,
     ),
@@ -985,12 +1002,18 @@ internal enum class StockAsset(
             .coerceAtLeast(1)
     }
 
-    /** 用 [coins] 最多能做空多少个单位。 */
+    /** 用 [coins] 最多能做空多少个单位，结果按整手取整。 */
     fun maxShortQuantity(coins: Int, price: Double): Int {
         if (coins <= 0 || price <= 0.0) return 0
         val unitMargin = (price * contractSize * shortMarginRatio).coerceAtLeast(0.0001)
-        var quantity = floor(coins / unitMargin).toInt().coerceAtLeast(0)
-        while (quantity > 0 && shortMarginRequired(quantity, price) > coins) quantity--
+        var quantity = normalizeBuyQuantity(
+            floor(coins / unitMargin).toInt().coerceAtLeast(0),
+        )
+        val step = maxOf(lotSize, 1)
+        while (quantity > 0 && shortMarginRequired(quantity, price) > coins) {
+            quantity -= step
+            if (quantity < minBuyQuantity) return 0
+        }
         return quantity
     }
 
@@ -1364,13 +1387,34 @@ internal enum class StockAsset(
         return (amount - sellCommission(amount) - sellTax(amount)).coerceAtLeast(0)
     }
 
-    /** 用 [coins] 最多能买多少个单位。 */
+    /** 一手对应的买入数量；科创板最低 200 股。 */
+    val oneLotQuantity: Int get() = maxOf(lotSize, minBuyQuantity)
+
+    /**
+     * 把数量向下取整到合法的买入数量；不足最低买入量时返回 0。
+     *
+     * 卖出可以零股，所以只有买入路径需要使用这个规则。
+     */
+    fun normalizeBuyQuantity(quantity: Int): Int {
+        if (quantity <= 0 || quantity < minBuyQuantity) return 0
+        return if (lotSize <= 1) quantity else quantity / lotSize * lotSize
+    }
+
+    /** 是否为合法的买入数量（整手或科创板 200 股以上）。 */
+    fun isValidBuyQuantity(quantity: Int): Boolean =
+        quantity > 0 && quantity == normalizeBuyQuantity(quantity)
+
+    /** 用 [coins] 最多能买多少个单位，结果按整手取整。 */
     fun maxBuyQuantity(coins: Int, price: Double): Int {
         if (coins <= 0 || price <= 0.0) return 0
-        var quantity = floor(coins / (price * contractSize * marginRatio))
-            .toInt()
-            .coerceAtLeast(0)
-        while (quantity > 0 && buyCost(quantity, price) > coins) quantity--
+        var quantity = normalizeBuyQuantity(
+            floor(coins / (price * contractSize * marginRatio)).toInt().coerceAtLeast(0),
+        )
+        val step = maxOf(lotSize, 1)
+        while (quantity > 0 && buyCost(quantity, price) > coins) {
+            quantity -= step
+            if (quantity < minBuyQuantity) return 0
+        }
         return quantity
     }
 

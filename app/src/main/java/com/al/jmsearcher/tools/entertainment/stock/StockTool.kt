@@ -805,15 +805,18 @@ object StockTool : Tool {
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
-                            "规则：1 股 / 1 份 / 1 张 / 1 手起买，佣金 0.1%、单笔最低" +
-                                " 1 金币；A 股、B 股卖出另收 0.05% 印花税。A 股、B 股、" +
+                            "规则：A 股、B 股、场内基金与 REITs 每手 100 股/份，可转债每手 10 张，" +
+                                "科创板 200 股起买、之后 1 股递增；美股 1 股、期权 1 张、" +
+                                "期货与外汇 1 手起买。买入需按整手，卖出可以零股。佣金 0.1%、" +
+                                "单笔最低 1 金币；A 股、B 股卖出另收 0.05% 印花税。A 股、B 股、" +
                                 "股票 ETF、REITs 为 T+1，当天买入次日才能卖出；跨境 ETF、" +
                                 "转债、黄金 ETF、港股、美股、外汇、期权与逆回购为 T+0。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
                             "限价委托：股票、基金、转债、期货等品种可挂限价买入 / 卖出，" +
-                                "委托价需在涨跌停区间内。买入按委托价冻结资金，卖出冻结" +
+                                "买入数量同样要满足整手规则，委托价需在涨跌停区间内。" +
+                                "买入按委托价冻结资金，卖出冻结" +
                                 "可卖数量；开市后对手盘价格触及委托价才成交，并按盘口" +
                                 "更优价格成交（价格改善），当日收盘仍未成交会自动撤单" +
                                 "并退回冻结资金。「当前委托」里可以随时撤单。期权与逆" +
@@ -1454,8 +1457,11 @@ private fun AssetDetailCard(
     val sellable = ((holding?.sellable(asset, dayIndex) ?: 0) - frozenSell)
         .coerceAtLeast(0)
     val maxBuy = asset.maxBuyQuantity(coins, price)
-    val canBuyOne = coins >= asset.buyCost(1, price)
-    val canBuyTen = coins >= asset.buyCost(10, price)
+    val oneLot = asset.oneLotQuantity
+    val canBuyOne = coins >= asset.buyCost(oneLot, price)
+    val canBuyTen = coins >= asset.buyCost(oneLot * 10, price)
+    // A 股、基金、转债按「手」显示，美股、期权等按原始单位显示。
+    val oneLotLabel = if (asset.lotSize > 1) "1 手" else "$oneLot ${asset.unit}"
     // 同一期逆回购到期前不能加仓，到期自动到账后再买。
     val repoLocked = asset.isRepo && holding != null
     val pnl = holding?.unrealizedPnl(asset, price) ?: 0
@@ -1799,20 +1805,23 @@ private fun AssetDetailCard(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { onRequestBuy(1) },
+                    onClick = { onRequestBuy(oneLot) },
                     enabled = canOpen && !repoLocked && canBuyOne,
                     contentPadding = compactPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("买 1", style = MaterialTheme.typography.labelMedium)
+                    Text("买 $oneLotLabel", style = MaterialTheme.typography.labelMedium)
                 }
                 OutlinedButton(
-                    onClick = { onRequestBuy(10) },
+                    onClick = { onRequestBuy(oneLot * 10) },
                     enabled = canOpen && !repoLocked && canBuyTen,
                     contentPadding = compactPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("买 10", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = if (asset.lotSize > 1) "买 10 手" else "买 ${oneLot * 10} ${asset.unit}",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
                 Button(
                     onClick = { onRequestBuy(maxBuy) },
@@ -1826,20 +1835,23 @@ private fun AssetDetailCard(
             if (!asset.isRepo) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { onRequestSell(1) },
-                        enabled = canOpen && sellable >= 1,
+                        onClick = { onRequestSell(oneLot) },
+                        enabled = canOpen && sellable >= oneLot,
                         contentPadding = compactPadding,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("卖 1", style = MaterialTheme.typography.labelMedium)
+                        Text("卖 $oneLotLabel", style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
-                        onClick = { onRequestSell(10) },
-                        enabled = canOpen && sellable >= 10,
+                        onClick = { onRequestSell(oneLot * 10) },
+                        enabled = canOpen && sellable >= oneLot * 10,
                         contentPadding = compactPadding,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("卖 10", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = if (asset.lotSize > 1) "卖 10 手" else "卖 ${oneLot * 10} ${asset.unit}",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                     Button(
                         onClick = { onRequestSell(sellable) },
@@ -3075,7 +3087,14 @@ private fun LimitOrderDialog(
         mutableStateOf(priceInput(presetPrice ?: currentPrice))
     }
     var quantityText by remember(asset.id, isBuy) {
-        mutableStateOf(if (isBuy) "10" else "1")
+        mutableStateOf(
+            when {
+                isBuy -> asset.oneLotQuantity.toString()
+                sellable >= asset.oneLotQuantity -> asset.oneLotQuantity.toString()
+                sellable > 0 -> sellable.toString()
+                else -> "1"
+            },
+        )
     }
     val limitPrice = priceText.toDoubleOrNull()
     val quantity = quantityText.toIntOrNull()
@@ -3087,7 +3106,8 @@ private fun LimitOrderDialog(
     } else {
         sellable
     }
-    val quantityValid = quantity != null && quantity > 0 && quantity <= maxQuantity
+    val quantityValid = quantity != null && quantity > 0 && quantity <= maxQuantity &&
+        (!isBuy || asset.isValidBuyQuantity(quantity))
     val frozen = if (isBuy && limitPrice != null && quantity != null && quantity > 0) {
         asset.buyCost(quantity, limitPrice)
     } else {
@@ -3112,6 +3132,13 @@ private fun LimitOrderDialog(
                 "最多可买 $maxQuantity${asset.unit}。"
             } else {
                 "最多可卖 $sellable${asset.unit}。"
+            }
+        !quantityValid && isBuy && quantity != null && quantity > 0 && maxQuantity > 0 ->
+            if (asset.lotSize > 1) {
+                "买入需为 ${asset.lotSize}${asset.unit}的整数倍，" +
+                    "至少 ${asset.minBuyQuantity}${asset.unit}。"
+            } else {
+                "买入至少 ${asset.minBuyQuantity}${asset.unit}。"
             }
         !quantityValid -> "请填写有效的委托数量。"
         isBuy && frozen > coins -> "按委托价需冻结 $frozen 金币，可用资金不足。"
@@ -3197,9 +3224,11 @@ private fun LimitOrderDialog(
                     supportingText = {
                         Text(
                             text = if (isBuy) {
-                                "按此价格最多可买 $maxQuantity${asset.unit}"
+                                "按此价格最多可买 $maxQuantity${asset.unit}（" +
+                                    "${asset.minBuyQuantity}${asset.unit}起，" +
+                                    "按 ${asset.lotSize}${asset.unit}递增）"
                             } else {
-                                "可卖 $sellable${asset.unit}"
+                                "可卖 $sellable${asset.unit}，零股也可卖出"
                             },
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -3210,13 +3239,17 @@ private fun LimitOrderDialog(
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(1, 10, 100).forEach { preset ->
+                    listOf(1, 10, 100).forEach { lots ->
+                        val preset = asset.oneLotQuantity * lots
                         TextButton(
                             onClick = { quantityText = preset.toString() },
                             enabled = preset <= maxQuantity,
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
-                            Text("$preset", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = if (asset.lotSize > 1) "$lots 手" else "$preset",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
                         }
                     }
                     TextButton(
@@ -3322,10 +3355,17 @@ private fun MarginTradeDialog(
         MarginAction.COVER -> short?.quantity ?: 0
     }
     var quantityText by remember(asset.id, target.action) {
-        mutableStateOf(if (maxQuantity > 0) "1" else "0")
+        mutableStateOf(
+            if (maxQuantity > 0) {
+                minOf(asset.oneLotQuantity, maxQuantity).toString()
+            } else {
+                "0"
+            },
+        )
     }
     val quantity = quantityText.toIntOrNull()
-    val quantityValid = quantity != null && quantity > 0 && quantity <= maxQuantity
+    val quantityValid = quantity != null && quantity > 0 && quantity <= maxQuantity &&
+        (target.action == MarginAction.COVER || asset.isValidBuyQuantity(quantity))
     val count = if (quantityValid) quantity ?: 0 else 0
 
     // 按盘口估算滑点后的成交均价与可成交数量。
@@ -3368,6 +3408,14 @@ private fun MarginTradeDialog(
         maxQuantity <= 0 && target.action == MarginAction.SHORT_SELL ->
             "可用资金不足以冻结融券保证金。"
         maxQuantity <= 0 -> "当前没有可归还的融券数量。"
+        !quantityValid && target.action != MarginAction.COVER &&
+            quantity != null && quantity > 0 && maxQuantity > 0 ->
+            if (asset.lotSize > 1) {
+                "数量需为 ${asset.lotSize}${asset.unit}的整数倍，" +
+                    "至少 ${asset.minBuyQuantity}${asset.unit}。"
+            } else {
+                "数量至少 ${asset.minBuyQuantity}${asset.unit}。"
+            }
         !quantityValid -> "请输入 1–$maxQuantity 之间的数量。"
         execCount <= 0 -> "盘口暂时没有可成交的对手盘。"
         else -> null
@@ -3426,7 +3474,13 @@ private fun MarginTradeDialog(
                     label = { Text("数量（${asset.unit}）") },
                     supportingText = {
                         Text(
-                            text = "最多 $maxQuantity${asset.unit}",
+                            text = if (target.action == MarginAction.COVER) {
+                                "最多 $maxQuantity${asset.unit}，可归还零股"
+                            } else {
+                                "最多 $maxQuantity${asset.unit}（" +
+                                    "${asset.minBuyQuantity}${asset.unit}起，" +
+                                    "按 ${asset.lotSize}${asset.unit}递增）"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                         )
                     },
@@ -3435,13 +3489,17 @@ private fun MarginTradeDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(1, 10, 100).forEach { preset ->
+                    listOf(1, 10, 100).forEach { lots ->
+                        val preset = asset.oneLotQuantity * lots
                         TextButton(
                             onClick = { quantityText = preset.toString() },
                             enabled = preset <= maxQuantity,
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
-                            Text("$preset", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = if (asset.lotSize > 1) "$lots 手" else "$preset",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
                         }
                     }
                     TextButton(

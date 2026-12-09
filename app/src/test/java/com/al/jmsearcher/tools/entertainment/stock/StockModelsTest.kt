@@ -253,12 +253,40 @@ class StockModelsTest {
     }
 
     @Test
-    fun `买满不会超过可用资金`() {
-        // 10 股需要 200 金币，再加 1 金币最低佣金，200 金币只能买 9 股。
-        assertEquals(9, asset.maxBuyQuantity(200, 20.0))
+    fun `买满不会超过可用资金并按整手取整`() {
+        // A 股一手 100 股：200 金币连一手都不够。
+        assertEquals(0, asset.maxBuyQuantity(200, 20.0))
         assertEquals(0, asset.maxBuyQuantity(19, 20.0))
-        // 50 股需要 1000 金币，再加 1 金币手续费，所以只能买 49 股。
-        assertEquals(49, asset.maxBuyQuantity(1_000, 20.0))
+        // 2500 金币够买 1 手（2000 + 2 佣金），但不够 2 手。
+        assertEquals(100, asset.maxBuyQuantity(2_500, 20.0))
+        // 20000 金币最多 9 手（18000 + 18 佣金），第 10 手超出可用资金。
+        assertEquals(900, asset.maxBuyQuantity(20_000, 20.0))
+    }
+
+    @Test
+    fun `不同品种按各自的整手规则买入`() {
+        // A 股、B 股、场内基金与 REITs 每手 100，可转债每手 10。
+        assertEquals(100, asset.lotSize)
+        assertEquals(100, StockAsset.B_SH_CLOUD.lotSize)
+        assertEquals(100, StockAsset.ETF_300.lotSize)
+        assertEquals(100, StockAsset.AU_GOLD.lotSize)
+        assertEquals(100, StockAsset.REIT_PARK.lotSize)
+        assertEquals(10, StockAsset.CB_SPRING.lotSize)
+        assertEquals(1, StockAsset.US_LIGHTHOUSE.lotSize)
+
+        assertEquals(100, asset.normalizeBuyQuantity(199))
+        assertFalse(asset.isValidBuyQuantity(199))
+        assertTrue(asset.isValidBuyQuantity(200))
+        assertEquals(0, asset.normalizeBuyQuantity(99))
+
+        // 科创板 200 股起买，之后 1 股递增。
+        assertEquals(200, StockAsset.STAR_CHIP.minBuyQuantity)
+        assertTrue(StockAsset.STAR_CHIP.isValidBuyQuantity(250))
+        assertFalse(StockAsset.STAR_CHIP.isValidBuyQuantity(150))
+        assertFalse(StockAsset.STAR_CHIP.isValidBuyQuantity(0))
+
+        // 融券卖出的「最多」同样按整手取整。
+        assertEquals(1_000, asset.maxShortQuantity(10_000, 20.0))
     }
 
     @Test
