@@ -1044,6 +1044,34 @@ class StockModelsTest {
     }
 
     @Test
+    fun `加仓不会重复派发已经除权的分红`() {
+        val exDay = asset.exDividendDay(2026)
+        val time = beijingNoon(exDay)
+        val holding = StockHolding(
+            assetId = asset.id,
+            quantity = 100,
+            avgPrice = 18.0,
+            openedDay = exDay - 30,
+        )
+        val settled = StockState(holdings = mapOf(asset.id to holding)).settleDividends(time)
+        assertTrue(settled.changed)
+
+        val bought = settled.state.buy(
+            asset = asset,
+            quantity = 10,
+            price = asset.priceAt(time),
+            availableCoins = Int.MAX_VALUE,
+            timeMillis = time,
+        )
+        assertTrue(bought.executed)
+        assertEquals(exDay, bought.state.holdings.getValue(asset.id).dividendDay)
+
+        val again = bought.state.settleDividends(time)
+        assertFalse("加仓后不应重复派发历史分红", again.changed)
+        assertEquals(0, again.cashDelta)
+    }
+
+    @Test
     fun `错过多年的除权日会一并补发`() {
         val last = asset.exDividendDay(2026)
         val time = beijingNoon(last)
@@ -1086,6 +1114,70 @@ class StockModelsTest {
         val settle = bought.state.settleDividends(time)
         assertFalse(settle.changed)
         assertEquals(0, settle.cashDelta)
+    }
+
+    @Test
+    fun `临时停牌冻结价格并停止撮合`() {
+        val halt = findHalt(asset)
+        val start = asset.haltStartMillis(halt)
+        val resume = asset.haltResumeMillis(halt)
+        val during = start + 5 * MINUTE
+
+        assertEquals(halt, asset.tradingHalt(halt.dayIndex))
+        assertTrue("停牌窗口应落在交易时段内", StockMarket.CN.statusAt(start).isOpen)
+        val state = asset.marketState(during)
+        assertEquals(MarketPhase.HALTED, state.phase)
+        assertTrue(state.isHalted)
+        assertFalse(state.isOpen)
+        assertEquals(start, state.effectiveTime)
+        assertEquals("停牌 30 分钟后复牌", resume, start + 30 * MINUTE)
+
+        // 停牌期间价格与盘口都冻结在停牌前一刻。
+        assertEquals(asset.priceAt(start), asset.priceAt(during), 0.0)
+        assertEquals(asset.priceAt(start), asset.priceAt(resume - MINUTE), 0.0)
+        assertEquals(asset.orderBook(start), asset.orderBook(during))
+        // 复牌后价格继续按曲线变化。
+        assertNotEquals(asset.priceAt(start), asset.priceAt(resume + 30 * MINUTE))
+    }
+
+    @Test
+    fun `限价委托在停牌期间等待复牌`() {
+        val halt = findHalt(asset)
+        val start = asset.haltStartMillis(halt)
+        val resume = asset.haltResumeMillis(halt)
+        val placedAt = start - 10 * MINUTE
+        val order = StockOrder(
+            id = placedAt,
+            assetId = asset.id,
+            isBuy = true,
+            quantity = 1,
+            // 足够高的限价，复牌后一定能吃到卖一。
+            limitPrice = asset.priceAt(resume) + 2.0,
+            placedAt = placedAt,
+            validUntil = beijingClose(halt.dayIndex),
+        )
+        val state = StockState(orders = listOf(order))
+
+        val during = state.matchOrders(start + 5 * MINUTE)
+        assertTrue("停牌期间不应成交", during.fills.isEmpty())
+        assertEquals(1, during.state.orders.size)
+
+        val after = state.matchOrders(resume + MINUTE)
+        assertEquals(1, after.fills.size)
+        assertTrue(after.state.orders.isEmpty())
+        assertTrue(after.state.holdings.containsKey(asset.id))
+    }
+
+    @Test
+    fun `只有A股与场内基金会临时停牌`() {
+        assertTrue(asset.haltsTrading)
+        assertTrue(StockAsset.B_SH_CLOUD.haltsTrading)
+        assertTrue(StockAsset.ETF_300.haltsTrading)
+        assertFalse(StockAsset.CB_SPRING.haltsTrading)
+        assertFalse(StockAsset.HK_HARBOR.haltsTrading)
+        assertFalse(StockAsset.OPT_CALL_410.haltsTrading)
+        assertNull(StockAsset.CB_SPRING.tradingHalt(beijingDayIndex(TEST_NOW)))
+        assertNull(StockAsset.OPT_CALL_410.activeHalt(TEST_NOW))
     }
 
     @Test
@@ -1148,5 +1240,17 @@ class StockModelsTest {
 
         /** 北京时间第 [day] 天 09:31，A 股开盘后一分钟。 */
         fun beijingMorning(day: Long): Long = day * DAY_MILLIS - 8 * HOUR + 9 * HOUR + 31 * MINUTE
+
+        /** 北京时间第 [day] 天 15:00 收盘。 */
+        fun beijingClose(day: Long): Long = day * DAY_MILLIS - 8 * HOUR + 15 * HOUR
+
+        /** 从 [TEST_NOW] 起往后找一个确定会发生临时停牌的交易日。 */
+        fun findHalt(target: StockAsset): TradingHalt {
+            val base = beijingDayIndex(TEST_NOW)
+            for (offset in 0..800) {
+                target.tradingHalt(base + offset)?.let { return it }
+            }
+            throw AssertionError("800 天内没有找到 ${target.id} 的停牌日")
+        }
     }
 }

@@ -461,6 +461,11 @@ object StockTool : Tool {
                                 "集合竞价中，开盘后才能市价成交，可先挂限价单",
                                 ToastKind.WARNING,
                             )
+                            selectedAsset.marketState(now).isHalted -> showToast(
+                                "临时停牌中，${selectedAsset.marketState(now).detail}后才能成交，" +
+                                    "可先挂限价单",
+                                ToastKind.WARNING,
+                            )
                             selectedAsset.optionExpired(now) -> showToast(
                                 "本月期权已到期，下个月 1 日起可交易新合约",
                                 ToastKind.WARNING,
@@ -499,6 +504,11 @@ object StockTool : Tool {
                         when {
                             selectedAsset.marketState(now).isAuction -> showToast(
                                 "集合竞价中，开盘后才能市价卖出，可先挂限价单",
+                                ToastKind.WARNING,
+                            )
+                            selectedAsset.marketState(now).isHalted -> showToast(
+                                "临时停牌中，${selectedAsset.marketState(now).detail}后才能成交，" +
+                                    "可先挂限价单",
                                 ToastKind.WARNING,
                             )
                             selectedAsset.optionExpired(now) -> showToast(
@@ -551,6 +561,11 @@ object StockTool : Tool {
                             ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
                         if (selectedAsset.marketState(now).isAuction) {
                             showToast("集合竞价中，开盘后才能融资买入", ToastKind.WARNING)
+                        } else if (selectedAsset.marketState(now).isHalted) {
+                            showToast(
+                                "临时停牌中，${selectedAsset.marketState(now).detail}后才能融资买入",
+                                ToastKind.WARNING,
+                            )
                         } else if (!selectedAsset.marginEligible) {
                             showToast("该品种不是融资融券标的", ToastKind.WARNING)
                         } else if (selectedAsset.maxBuyQuantity(currentCoins * 2, price) <= 0) {
@@ -564,6 +579,11 @@ object StockTool : Tool {
                             ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
                         if (selectedAsset.marketState(now).isAuction) {
                             showToast("集合竞价中，开盘后才能融券卖出", ToastKind.WARNING)
+                        } else if (selectedAsset.marketState(now).isHalted) {
+                            showToast(
+                                "临时停牌中，${selectedAsset.marketState(now).detail}后才能融券卖出",
+                                ToastKind.WARNING,
+                            )
                         } else if (!selectedAsset.shortEligible) {
                             showToast("该品种暂不支持融券卖出", ToastKind.WARNING)
                         } else if (selectedAsset.maxShortQuantity(currentCoins, price) <= 0) {
@@ -575,6 +595,11 @@ object StockTool : Tool {
                     onRequestCoverShort = { asset ->
                         if (asset.marketState(now).isAuction) {
                             showToast("集合竞价中，开盘后才能买券还券", ToastKind.WARNING)
+                        } else if (asset.marketState(now).isHalted) {
+                            showToast(
+                                "临时停牌中，${asset.marketState(now).detail}后才能买券还券",
+                                ToastKind.WARNING,
+                            )
                         } else if (currentState.shortQuantity(asset) <= 0) {
                             showToast("当前没有该品种的融券负债", ToastKind.WARNING)
                         } else {
@@ -639,6 +664,13 @@ object StockTool : Tool {
                             "集合竞价：A 股开盘前 09:15–09:30、港股 09:00–09:30 " +
                                 "进入集合竞价，价格冻结在昨收，只接受挂单、不撮合；" +
                                 "开盘后限价单按盘口撮合，市价单要等开盘后才能成交。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "临时停牌：A 股、B 股与沪深场内基金每个交易日有小概率因" +
+                                "重大事项、业绩说明或异常波动核查临时停牌 30 分钟。停牌" +
+                                "期间价格冻结、盘口不动，市价买卖与融资融券暂停；限价单" +
+                                "仍可继续挂，复牌后再按盘口撮合。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -1257,6 +1289,7 @@ private fun AssetDetailCard(
     val change = asset.changePercent(now)
     val stats = asset.dayStats(now)
     val marketState = asset.marketState(now)
+    val halt = asset.activeHalt(now)
     val dayIndex = beijingDayIndex(now)
     val quantity = holding?.quantity ?: 0
     val sellable = ((holding?.sellable(asset, dayIndex) ?: 0) - frozenSell)
@@ -1281,7 +1314,7 @@ private fun AssetDetailCard(
     val compactPadding = PaddingValues(horizontal = 4.dp)
     val phaseColor = when (marketState.phase) {
         MarketPhase.OPEN -> DOWN_COLOR
-        MarketPhase.AUCTION, MarketPhase.LUNCH -> GOLD_COLOR
+        MarketPhase.AUCTION, MarketPhase.HALTED, MarketPhase.LUNCH -> GOLD_COLOR
         MarketPhase.CLOSED, MarketPhase.WEEKEND, MarketPhase.HOLIDAY ->
             MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -1431,6 +1464,12 @@ private fun AssetDetailCard(
                     marketState.isAuction -> Text(
                         text = "集合竞价中，${formatClock(marketState.dayStart)} 开盘后按盘口撮合，" +
                             "期间可以先挂限价单",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GOLD_COLOR.copy(alpha = 0.9f),
+                    )
+                    marketState.isHalted -> Text(
+                        text = "因「${halt?.reason ?: "重大事项"}」临时停牌，价格冻结，" +
+                            "${marketState.detail}；期间只能挂单、不撮合",
                         style = MaterialTheme.typography.labelSmall,
                         color = GOLD_COLOR.copy(alpha = 0.9f),
                     )

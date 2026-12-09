@@ -42,6 +42,7 @@ internal data class MarketSession(
 internal enum class MarketPhase(val label: String) {
     AUCTION("集合竞价"),
     OPEN("交易中"),
+    HALTED("临时停牌"),
     LUNCH("午间休市"),
     CLOSED("已收盘"),
     WEEKEND("周末休市"),
@@ -147,6 +148,7 @@ internal enum class StockMarket(
         val detail = when (phase) {
             MarketPhase.AUCTION -> "${formatClock(nextOpen)} 开盘"
             MarketPhase.OPEN -> "距收盘 ${formatCountdown(dayEnd - now)}"
+            MarketPhase.HALTED -> "临时停牌"
             MarketPhase.LUNCH -> "${formatClock(nextOpen)} 恢复交易"
             MarketPhase.CLOSED, MarketPhase.WEEKEND, MarketPhase.HOLIDAY ->
                 "距开盘 ${formatCountdown(nextOpen - now)}"
@@ -242,6 +244,10 @@ internal enum class StockMarket(
         US -> dayIndex in US_HOLIDAYS
         FX -> false
     }
+
+    /** 该市场在 [dayIndex] 是否整天休市（周末或节假日）。 */
+    fun closedOn(dayIndex: Long): Boolean =
+        weekdayOf(dayIndex) >= 5 || isHoliday(dayIndex)
 
     private data class Session(val start: Long, val end: Long)
 }
@@ -359,7 +365,22 @@ internal data class MarketState(
     val isOpen: Boolean get() = phase == MarketPhase.OPEN
 
     val isAuction: Boolean get() = phase == MarketPhase.AUCTION
+
+    val isHalted: Boolean get() = phase == MarketPhase.HALTED
 }
+
+/**
+ * 一次盘中临时停牌。
+ *
+ * [startMinute] 是北京时间当天的分钟数，[durationMinutes] 是停牌时长；
+ * 停牌期间不撮合、价格冻结在停牌前一刻，复牌后继续按原曲线走。
+ */
+internal data class TradingHalt(
+    val dayIndex: Long,
+    val startMinute: Int,
+    val durationMinutes: Int,
+    val reason: String,
+)
 
 /** 一个交易日的关键报价。 */
 internal data class DayStats(
@@ -935,8 +956,75 @@ internal enum class StockAsset(
     fun priceText(price: Double): String =
         String.format(Locale.US, "%.${priceDecimals}f", price)
 
-    /** 当前市场状态（开市 / 午休 / 收盘 / 周末）。 */
-    fun marketState(now: Long): MarketState = exchange.statusAt(now)
+    /** 是否可能盘中临时停牌：A 股、B 股与沪深场内基金。 */
+    val haltsTrading: Boolean
+        get() = exchange == StockMarket.CN &&
+            (category == AssetCategory.STOCK || category == AssetCategory.FUND)
+
+    /**
+     * 第 [dayIndex] 天的临时停牌安排；没有停牌时返回 null。
+     *
+     * 每个交易日按品种 id 的哈希确定性抽取：股票约 6%、基金约 2% 的概率
+     * 在上午或下午停牌 30 分钟，理由从固定文案中按哈希挑选。停牌日期与
+     * 时长对同一品种同一天恒定，重启应用也不会变化。
+     */
+    fun tradingHalt(dayIndex: Long): TradingHalt? {
+        if (!haltsTrading || exchange.closedOn(dayIndex)) return null
+        val seed = id.hashCode()
+        val chance = if (category == AssetCategory.STOCK) 0.06 else 0.02
+        val roll = (noise(seed + 5_711, dayIndex) + 1.0) / 2.0
+        if (roll >= chance) return null
+        val afternoon = (noise(seed + 6_113, dayIndex) + 1.0) / 2.0 >= 0.55
+        val slot = (noise(seed + 7_007, dayIndex) + 1.0) / 2.0
+        // 上午 10:00–11:00、下午 13:30–14:30 之间开始，停牌 30 分钟。
+        val startMinute = if (afternoon) {
+            810 + (slot * 60).toInt().coerceIn(0, 59)
+        } else {
+            600 + (slot * 60).toInt().coerceIn(0, 59)
+        }
+        val reasons = listOf(
+            "筹划重大事项",
+            "召开业绩说明会",
+            "股价异常波动核查",
+            "重要公告待披露",
+            "媒体报道澄清",
+        )
+        val reason = reasons[Math.floorMod(seed + dayIndex.toInt(), reasons.size)]
+        return TradingHalt(
+            dayIndex = dayIndex,
+            startMinute = startMinute,
+            durationMinutes = 30,
+            reason = reason,
+        )
+    }
+
+    /** 停牌开始的北京时间毫秒时间戳。 */
+    fun haltStartMillis(halt: TradingHalt): Long =
+        halt.dayIndex * DAY_MILLIS - BEIJING_OFFSET_MILLIS +
+            halt.startMinute * MINUTE_MILLIS
+
+    /** 停牌结束（复牌）的北京时间毫秒时间戳。 */
+    fun haltResumeMillis(halt: TradingHalt): Long =
+        haltStartMillis(halt) + halt.durationMinutes * MINUTE_MILLIS
+
+    /** [now] 是否正处在当天的停牌窗口内。 */
+    fun activeHalt(now: Long): TradingHalt? {
+        if (!haltsTrading) return null
+        val halt = tradingHalt(beijingDayIndex(now)) ?: return null
+        val start = haltStartMillis(halt)
+        return halt.takeIf { now >= start && now < haltResumeMillis(halt) }
+    }
+
+    /** 当前市场状态；停牌期间阶段为 [MarketPhase.HALTED]。 */
+    fun marketState(now: Long): MarketState {
+        val state = exchange.statusAt(now)
+        val halt = activeHalt(now) ?: return state
+        return state.copy(
+            phase = MarketPhase.HALTED,
+            detail = "${formatClock(haltResumeMillis(halt))} 复牌",
+            effectiveTime = haltStartMillis(halt),
+        )
+    }
 
     /**
      * 按时间计算模拟价格。
@@ -945,14 +1033,14 @@ internal enum class StockAsset(
      * 同一个时间戳永远得到同一个价格，因此退出应用再回来行情是连续的，
      * 也不需要任何后台服务或网络请求。
      *
-     * 休市时行情停在最近一次收盘价；A 股、ETF 等品种还会被限制在昨收的
-     * 涨跌停区间内，触板后价格保持不变。
+     * 休市时行情停在最近一次收盘价；临时停牌时冻结在停牌前一刻；
+     * A 股、ETF 等品种还会被限制在昨收的涨跌停区间内，触板后价格保持不变。
      */
     fun priceAt(now: Long): Double = when (category) {
         AssetCategory.OPTION -> optionPriceAt(now)
         AssetCategory.REPO -> roundToTick(basePrice)
         else -> {
-            val state = exchange.statusAt(now)
+            val state = marketState(now)
             val base = rawPriceAt(state.prevCloseTime)
             clampedPrice(state.effectiveTime, base)
         }
@@ -969,7 +1057,7 @@ internal enum class StockAsset(
      */
     fun orderBook(now: Long): OrderBook? {
         if (isRepo) return null
-        val state = exchange.statusAt(now)
+        val state = marketState(now)
         val bookTime = state.effectiveTime
         val mid = priceAt(now)
         val tick = tickSize
@@ -1053,7 +1141,7 @@ internal enum class StockAsset(
      */
     fun recentTicks(now: Long, count: Int = 12): List<TradeTick> {
         if (isRepo || count <= 0) return emptyList()
-        val state = exchange.statusAt(now)
+        val state = marketState(now)
         val end = state.effectiveTime
         val windowStart = end - (count - 1) * MINUTE_MILLIS
         // 集合竞价时 dayStart 指向还没开盘的今天，此时回看上一交易日的收盘前。
@@ -1555,6 +1643,9 @@ private fun StockOrder.findFill(
             if (price != null) {
                 return OrderFill(assetId, isBuy, quantity, price, time)
             }
+            time += MINUTE_MILLIS
+        } else if (market.isHalted) {
+            // 停牌期间不撮合，但当天复牌后仍可能成交，只按分钟往后挪。
             time += MINUTE_MILLIS
         } else {
             // 跳过午休、收盘和节假日，避免逐分钟空转。
@@ -2149,6 +2240,8 @@ internal data class StockState(
                 boughtDay = day,
                 expiry = expiry,
                 openedDay = old?.openedDay ?: day,
+                // 加仓不能把已处理的除权日清零，否则会重复派发历史分红。
+                dividendDay = old?.dividendDay ?: 0L,
             )
             )
         val record = StockTrade(
