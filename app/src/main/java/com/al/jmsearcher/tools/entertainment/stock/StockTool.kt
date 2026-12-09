@@ -2327,7 +2327,30 @@ private fun StockGuideDialog(onDismiss: () -> Unit) {
                         GuideTerm("红利税", "持股 1 个月内 20%、1 年内 10%、超过 1 年免征。")
                     }
 
-                    GuideSection("⑤ 为什么下单会失败") {
+                    GuideSection("⑤ 看懂指标、情绪、竞猜与事件") {
+                        GuideSubheading("技术指标")
+                        GuideBullet("MA5 / MA10：最近 5 / 10 根 K 线的平均收盘价。MA5 上穿 MA10 叫金叉，下穿叫死叉。")
+                        GuideBullet("BOLL(20,2)：20 日均线加减 2 倍标准差。价格贴近上轨偏热、贴近下轨偏冷，带宽收窄常意味着要选方向。")
+                        GuideBullet("RSI(14)：70 以上常叫超买、30 以下叫超卖；强趋势里会长时间停在极值，别单独拿来抄底。")
+                        GuideBullet("MACD(12,26,9)：DIF 在 DEA 上方、柱状图翻红偏多，反之为偏空；零轴附近的金叉死叉更值得留意。")
+                        GuideBullet("这些都是把已发生的价格换一种画法，不是预测按钮；震荡行情里信号会反复。")
+
+                        GuideSubheading("综合研判与市场情绪")
+                        GuideBullet("综合研判把现价与 MA5/MA10、MACD 柱、RSI 打分，用「偏多 / 偏空 / 震荡」概括当前结构。")
+                        GuideBullet("市场情绪按盘口买盘 40%、逐笔主动买入 35%、均线结构 25% 加权成 0–100 分，只描述当前模拟盘口的冷热。")
+
+                        GuideSubheading("每日涨跌竞猜")
+                        GuideBullet("押「模拟综合指数」今天 15:00 收盘是涨还是跌；收盘后押注顺延到下一交易日。")
+                        GuideBullet("指数是全部品种当日涨跌幅的等权平均。下注立即扣本金，猜中双倍返还、猜错不退、涨跌幅四舍五入为 0.00% 时平局退款。")
+                        GuideBullet("同一时间只能有一笔等待结算；战绩会保存在本地。竞猜是纯娱乐，不接真实指数。")
+
+                        GuideSubheading("今日事件")
+                        GuideBullet("每个市场日（北京时间 6:00 切日）约四成半的品种会抽到一条利好或利空消息，期权与逆回购不参与。")
+                        GuideBullet("事件会实际影响当天价格，力度约为该品种自身波动率的 0.35–0.9 倍；影响在 6:00 两端归零，所以价格连续、不跳空。")
+                        GuideBullet("事件按「品种 + 日期」确定性生成，同一天重开应用不会变。详情页横幅与资讯页「市场快讯」都能看到。")
+                    }
+
+                    GuideSection("⑥ 为什么下单会失败") {
                         GuideBullet("资金不足：可用资金不够「成交金额 + 佣金」。")
                         GuideBullet("数量不对：买入必须满足整手规则，卖出不能超过可卖数量。")
                         GuideBullet("涨停 / 跌停：涨停时没人卖，跌停时没人买。")
@@ -2337,7 +2360,7 @@ private fun StockGuideDialog(onDismiss: () -> Unit) {
                         GuideBullet("融资融券：维持担保比例低于 150% 时不能新增仓位。")
                     }
 
-                    GuideSection("⑥ 风险从低到高") {
+                    GuideSection("⑦ 风险从低到高") {
                         GuideBullet("国债逆回购：几乎无风险，适合先熟悉操作。")
                         GuideBullet("黄金 ETF、宽基 ETF、REITs：波动相对小，适合入门。")
                         GuideBullet("A 股、B 股、可转债：中等风险，个股波动可能很大。")
@@ -2347,7 +2370,7 @@ private fun StockGuideDialog(onDismiss: () -> Unit) {
                         GuideBullet("融资融券：放大盈亏，维持担保比例低于 130% 会被强制平仓。")
                     }
 
-                    GuideSection("⑦ 建议的学习顺序") {
+                    GuideSection("⑧ 建议的学习顺序") {
                         GuideStep(1, "国债逆回购：先熟悉「下单、到期、回款」的完整流程。")
                         GuideStep(2, "黄金 ETF 或宽基 ETF：练习看分时、K 线和费用。")
                         GuideStep(3, "A 股：理解整手、T+1、涨跌停和分红。")
@@ -2356,7 +2379,7 @@ private fun StockGuideDialog(onDismiss: () -> Unit) {
                         GuideStep(6, "期货、期权、外汇：最后再碰，重点是先学会控制仓位。")
                     }
 
-                    GuideSection("⑧ 下单前看三件事") {
+                    GuideSection("⑨ 下单前看三件事") {
                         GuideBullet("价格：市价单先看卖一，限价单确认委托价没填错。")
                         GuideBullet("数量：先算一手要多少钱，别一次把金币全押上。")
                         GuideBullet("费用：佣金、印花税、融资利息都会吃掉收益。")
@@ -2396,7 +2419,7 @@ private fun GuideNotice() {
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "1. 这是游戏：价格由随机曲线生成，不接真实行情，不涉及真实资金或证券交易。",
+                "1. 这是游戏：价格由确定性随机曲线与每日事件共同生成，不接真实行情，不涉及真实资金或证券交易。",
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
