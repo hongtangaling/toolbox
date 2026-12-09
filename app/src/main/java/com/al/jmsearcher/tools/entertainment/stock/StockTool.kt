@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +56,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -72,6 +74,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.al.jmsearcher.core.tool.Tool
 import com.al.jmsearcher.core.tool.ToolCategory
@@ -435,8 +438,13 @@ object StockTool : Tool {
                     onToggleInfo = { showInfo = true },
                     onOpenFarm = { navigator.openTool("farm") },
                     onRequestBuy = { quantity ->
-                        val price = selectedAsset.priceAt(now)
-                        val cost = selectedAsset.buyCost(quantity, price)
+                        // 市价买入从卖一开始逐档吃单，按加权均价成交。
+                        val quote = selectedAsset.marketQuote(quantity, isBuy = true, now = now)
+                        val cost = if (quote.quantity > 0) {
+                            selectedAsset.buyCost(quote.quantity, quote.price)
+                        } else {
+                            0
+                        }
                         when {
                             selectedAsset.optionExpired(now) -> showToast(
                                 "本月期权已到期，下个月 1 日起可交易新合约",
@@ -444,12 +452,18 @@ object StockTool : Tool {
                             )
                             quantity <= 0 ->
                                 showToast("没有可买入的数量", ToastKind.WARNING)
-                            cost > currentCoins ->
-                                showToast("可用资金不足，需要 $cost 金币", ToastKind.WARNING)
+                            quote.quantity <= 0 -> showToast(
+                                "卖盘暂时没有可成交的挂单，稍后再试",
+                                ToastKind.WARNING,
+                            )
+                            cost > currentCoins -> showToast(
+                                "可用资金不足，按盘口预计需要 $cost 金币",
+                                ToastKind.WARNING,
+                            )
                             else -> pendingOrder = PendingOrder.buy(
                                 asset = selectedAsset,
-                                quantity = quantity,
-                                price = price,
+                                requestedQuantity = quantity,
+                                quote = quote,
                                 coins = currentCoins,
                                 now = now,
                             )
@@ -460,6 +474,13 @@ object StockTool : Tool {
                         val day = beijingDayIndex(now)
                         val sellable = ((holding?.sellable(selectedAsset, day) ?: 0) -
                             currentState.frozenSellQuantity(selectedAsset.id)).coerceAtLeast(0)
+                        val requested = quantity.coerceAtMost(sellable)
+                        // 市价卖出从买一开始逐档吃单。
+                        val quote = selectedAsset.marketQuote(
+                            quantity = requested,
+                            isBuy = false,
+                            now = now,
+                        )
                         when {
                             selectedAsset.optionExpired(now) -> showToast(
                                 "本月期权已到期，持仓会按内在价值自动结算",
@@ -477,25 +498,38 @@ object StockTool : Tool {
                             )
                             quantity <= 0 ->
                                 showToast("没有可卖出的数量", ToastKind.WARNING)
+                            quote.quantity <= 0 -> showToast(
+                                "买盘暂时没有可成交的挂单，稍后再试",
+                                ToastKind.WARNING,
+                            )
                             else -> pendingOrder = PendingOrder.sell(
                                 asset = selectedAsset,
                                 holding = holding,
-                                quantity = quantity.coerceAtMost(sellable),
-                                price = selectedAsset.priceAt(now),
+                                requestedQuantity = requested,
+                                quote = quote,
                                 coins = currentCoins,
                                 now = now,
                             )
                         }
                     },
-                    onRequestLimitBuy = {
-                        limitTarget = LimitOrderTarget(selectedAsset, isBuy = true)
+                    onRequestLimitBuy = { price ->
+                        limitTarget = LimitOrderTarget(
+                            selectedAsset,
+                            isBuy = true,
+                            presetPrice = price,
+                        )
                     },
-                    onRequestLimitSell = {
-                        limitTarget = LimitOrderTarget(selectedAsset, isBuy = false)
+                    onRequestLimitSell = { price ->
+                        limitTarget = LimitOrderTarget(
+                            selectedAsset,
+                            isBuy = false,
+                            presetPrice = price,
+                        )
                     },
                     onCancelOrder = { cancelOrder(it) },
                     onRequestMarginBuy = {
-                        val price = selectedAsset.priceAt(now)
+                        val price = selectedAsset.orderBook(now)?.bestAsk
+                            ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
                         if (!selectedAsset.marginEligible) {
                             showToast("该品种不是融资融券标的", ToastKind.WARNING)
                         } else if (selectedAsset.maxBuyQuantity(currentCoins * 2, price) <= 0) {
@@ -505,7 +539,8 @@ object StockTool : Tool {
                         }
                     },
                     onRequestShortSell = {
-                        val price = selectedAsset.priceAt(now)
+                        val price = selectedAsset.orderBook(now)?.bestBid
+                            ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
                         if (!selectedAsset.shortEligible) {
                             showToast("该品种暂不支持融券卖出", ToastKind.WARNING)
                         } else if (selectedAsset.maxShortQuantity(currentCoins, price) <= 0) {
@@ -571,23 +606,31 @@ object StockTool : Tool {
                         Text(
                             "交易时段：A 股、B 股、期权、逆回购与港股为周一至周五的日盘，" +
                                 "美股按北京时间 21:30–次日 04:00 模拟；外汇为周一 06:00 至" +
-                                "周六 06:00 连续交易。休市时价格停在最近收盘价，下单按" +
-                                "最近收盘价模拟成交（盘后）。",
+                                "周六 06:00 连续交易。周末与 2025–2027 年主要节假日休市，" +
+                                "休市时价格停在最近收盘价，下单按收盘盘口快照模拟成交。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
-                            "规则：1 股 / 1 份 / 1 张 / 1 手起买，佣金 0.1%；A 股、B 股卖出" +
-                                "另收 0.05% 印花税。A 股、B 股、股票 ETF、REITs 为 T+1，当天" +
-                                "买入次日才能卖出；跨境 ETF、转债、黄金 ETF、港股、美股、" +
-                                "外汇、期权与逆回购为 T+0。",
+                            "盘口与成交：每个品种都有五档买卖盘，卖一/买一之间有一个" +
+                                "最小价差。市价单从对手盘第一档开始逐档吃单，按成交量加权" +
+                                "均价成交，买多了会有滑点；盘口深度不足时只能部分成交。" +
+                                "点击盘口价格可以直接带着该价格去挂限价单。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "规则：1 股 / 1 份 / 1 张 / 1 手起买，佣金 0.1%、单笔最低" +
+                                " 1 金币；A 股、B 股卖出另收 0.05% 印花税。A 股、B 股、" +
+                                "股票 ETF、REITs 为 T+1，当天买入次日才能卖出；跨境 ETF、" +
+                                "转债、黄金 ETF、港股、美股、外汇、期权与逆回购为 T+0。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
                             "限价委托：股票、基金、转债、期货等品种可挂限价买入 / 卖出，" +
                                 "委托价需在涨跌停区间内。买入按委托价冻结资金，卖出冻结" +
-                                "可卖数量；开市后现价触及委托价自动成交，当日收盘仍未成交" +
-                                "会自动撤单并退回冻结资金。「当前委托」里可以随时撤单。" +
-                                "期权与逆回购暂不支持限价委托。",
+                                "可卖数量；开市后对手盘价格触及委托价才成交，并按盘口" +
+                                "更优价格成交（价格改善），当日收盘仍未成交会自动撤单" +
+                                "并退回冻结资金。「当前委托」里可以随时撤单。期权与逆" +
+                                "回购暂不支持限价委托。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -666,11 +709,13 @@ object StockTool : Tool {
                             result = result,
                             success = if (order.isBuy) {
                                 "买入 ${result.quantity}${order.asset.unit}" +
-                                    "${order.asset.displayName}，花费 " +
+                                    "${order.asset.displayName} @ " +
+                                    "${order.asset.priceText(order.price)}，花费 " +
                                     "${-result.coinDelta} 金币"
                             } else {
                                 "卖出 ${result.quantity}${order.asset.unit}" +
-                                    "${order.asset.displayName}，到账 " +
+                                    "${order.asset.displayName} @ " +
+                                    "${order.asset.priceText(order.price)}，到账 " +
                                     "${result.coinDelta} 金币"
                             },
                             failure = if (order.isBuy) "可用资金不足" else "没有可卖出的持仓",
@@ -691,6 +736,7 @@ object StockTool : Tool {
                 LimitOrderDialog(
                     asset = target.asset,
                     isBuy = target.isBuy,
+                    presetPrice = target.presetPrice,
                     now = now,
                     coins = available,
                     holding = holding,
@@ -719,11 +765,15 @@ object StockTool : Tool {
                     onConfirm = { quantity ->
                         marginTarget = null
                         val time = System.currentTimeMillis()
-                        val price = target.asset.priceAt(time)
+                        // 融资买入与买券还券吃卖盘，融券卖出吃买盘。
+                        val isBuySide = target.action != MarginAction.SHORT_SELL
+                        val quote = target.asset.marketQuote(quantity, isBuySide, time)
+                        val price = quote.price
+                        val execQuantity = quote.quantity
                         val result = when (target.action) {
                             MarginAction.BUY -> state.buyOnMargin(
                                 asset = target.asset,
-                                quantity = quantity,
+                                quantity = execQuantity,
                                 price = price,
                                 coins = available,
                                 timeMillis = time,
@@ -731,7 +781,7 @@ object StockTool : Tool {
 
                             MarginAction.SHORT_SELL -> state.shortSell(
                                 asset = target.asset,
-                                quantity = quantity,
+                                quantity = execQuantity,
                                 price = price,
                                 coins = available,
                                 timeMillis = time,
@@ -739,26 +789,27 @@ object StockTool : Tool {
 
                             MarginAction.COVER -> state.coverShort(
                                 asset = target.asset,
-                                quantity = quantity,
+                                quantity = execQuantity,
                                 price = price,
                                 timeMillis = time,
                             )
                         }
                         val unit = target.asset.unit
                         val name = target.asset.displayName
+                        val priceLabel = target.asset.priceText(price)
                         commitTrade(
                             result = result,
                             success = when (target.action) {
                                 MarginAction.BUY ->
-                                    "融资买入 ${result.quantity}$unit$name，" +
+                                    "融资买入 ${result.quantity}$unit$name @ $priceLabel，" +
                                         "负债 ${result.state.marginDebt} 金币"
 
                                 MarginAction.SHORT_SELL ->
-                                    "融券卖出 ${result.quantity}$unit$name，" +
+                                    "融券卖出 ${result.quantity}$unit$name @ $priceLabel，" +
                                         "冻结保证金 ${-result.coinDelta} 金币"
 
                                 MarginAction.COVER ->
-                                    "买券还券 ${result.quantity}$unit$name，" +
+                                    "买券还券 ${result.quantity}$unit$name @ $priceLabel，" +
                                         "退回 ${result.coinDelta} 金币"
                             },
                             failure = when (target.action) {
@@ -809,8 +860,8 @@ private fun StockContent(
     onOpenFarm: () -> Unit,
     onRequestBuy: (Int) -> Unit,
     onRequestSell: (Int) -> Unit,
-    onRequestLimitBuy: () -> Unit,
-    onRequestLimitSell: () -> Unit,
+    onRequestLimitBuy: (Double?) -> Unit,
+    onRequestLimitSell: (Double?) -> Unit,
     onCancelOrder: (StockOrder) -> Unit,
     onRequestMarginBuy: () -> Unit,
     onRequestShortSell: () -> Unit,
@@ -1155,8 +1206,8 @@ private fun AssetDetailCard(
     frozenSell: Int,
     onRequestBuy: (Int) -> Unit,
     onRequestSell: (Int) -> Unit,
-    onRequestLimitBuy: () -> Unit,
-    onRequestLimitSell: () -> Unit,
+    onRequestLimitBuy: (Double?) -> Unit,
+    onRequestLimitSell: (Double?) -> Unit,
     onRequestMarginBuy: () -> Unit,
     onRequestShortSell: () -> Unit,
     onRequestCoverShort: () -> Unit,
@@ -1190,7 +1241,7 @@ private fun AssetDetailCard(
     val phaseColor = when (marketState.phase) {
         MarketPhase.OPEN -> DOWN_COLOR
         MarketPhase.LUNCH -> GOLD_COLOR
-        MarketPhase.CLOSED, MarketPhase.WEEKEND ->
+        MarketPhase.CLOSED, MarketPhase.WEEKEND, MarketPhase.HOLIDAY ->
             MaterialTheme.colorScheme.onSurfaceVariant
     }
 
@@ -1363,6 +1414,13 @@ private fun AssetDetailCard(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            OrderBookPanel(
+                asset = asset,
+                now = now,
+                onPickAsk = { onRequestLimitBuy(it) },
+                onPickBid = { onRequestLimitSell(it) },
+            )
+
             if (holding != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -1435,7 +1493,7 @@ private fun AssetDetailCard(
                 text = buildString {
                     append("1 ${asset.unit}约 ")
                     append(asset.priceText(price * asset.marginRatio * asset.contractSize))
-                    append(" 金币 · 佣金 0.1%")
+                    append(" 金币 · 佣金 0.1%（最低 1）")
                     if (asset.stampDutyApplicable) append(" · 卖出印花税 0.05%")
                     if (asset.dailyLimit > 0.0) {
                         append(" · 涨跌停 ±${(asset.dailyLimit * 100).toInt()}%")
@@ -1514,14 +1572,14 @@ private fun AssetDetailCard(
             if (!asset.isOption && !asset.isRepo) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = onRequestLimitBuy,
+                        onClick = { onRequestLimitBuy(null) },
                         contentPadding = compactPadding,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("限价买入", style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
-                        onClick = onRequestLimitSell,
+                        onClick = { onRequestLimitSell(null) },
                         enabled = sellable > 0,
                         contentPadding = compactPadding,
                         modifier = Modifier.weight(1f),
@@ -1573,6 +1631,124 @@ private fun AssetDetailCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * 五档买卖盘。卖盘从上到下由远及近，买盘由近及远；点击任意价位
+ * 会打开限价委托对话框并预填该价格。
+ */
+@Composable
+private fun OrderBookPanel(
+    asset: StockAsset,
+    now: Long,
+    onPickAsk: (Double) -> Unit,
+    onPickBid: (Double) -> Unit,
+) {
+    val book = asset.orderBook(now)
+    val price = asset.priceAt(now)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "五档盘口",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (book == null) "固定价成交" else "点击价格挂限价单",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (book == null) {
+            Text(
+                text = "逆回购按 ${asset.priceText(price)} 金币/份固定价成交，没有买卖盘口。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            return@Column
+        }
+        book.asks.asReversed().forEach { level ->
+            OrderBookRow(
+                asset = asset,
+                level = level,
+                isAsk = true,
+                onClick = { onPickAsk(level.price) },
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = asset.priceText(price),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = changeColor(asset.changePercent(now)),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "现价 · 价差 ${asset.priceText(book.bestAsk - book.bestBid)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "买盘 ${formatCoins(book.bidDepth)} · 卖盘 ${formatCoins(book.askDepth)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        book.bids.forEach { level ->
+            OrderBookRow(
+                asset = asset,
+                level = level,
+                isAsk = false,
+                onClick = { onPickBid(level.price) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun OrderBookRow(
+    asset: StockAsset,
+    level: OrderBookLevel,
+    isAsk: Boolean,
+    onClick: () -> Unit,
+) {
+    val color = if (isAsk) DOWN_COLOR else UP_COLOR
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.06f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (isAsk) "卖" else "买",
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            modifier = Modifier.width(22.dp),
+        )
+        Text(
+            text = asset.priceText(level.price),
+            style = MaterialTheme.typography.labelMedium,
+            color = color,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = if (level.quantity > 0) {
+                "${formatCoins(level.quantity)} ${asset.unit}"
+            } else {
+                "—"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1.2f),
+        )
     }
 }
 
@@ -2379,8 +2555,18 @@ private fun OrderConfirmDialog(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                OrderRow("委托价格", "${order.asset.priceText(order.price)} 金币")
+                OrderRow("盘口均价", "${order.asset.priceText(order.price)} 金币")
+                OrderRow("相对现价", formatPercent(order.slippagePercent))
                 OrderRow("成交数量", "${order.quantity}${order.asset.unit}")
+                if (order.partial) {
+                    Text(
+                        text = "盘口深度不足，想成交 ${order.requestedQuantity}" +
+                            "${order.asset.unit}，实际最多 ${order.quantity}" +
+                            "${order.asset.unit}。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GOLD_COLOR,
+                    )
+                }
                 OrderRow("成交金额", "${formatCoins(order.amount)} 金币")
                 OrderRow("佣金", "${formatCoins(order.commission)} 金币")
                 if (!order.isBuy && order.asset.stampDutyApplicable) {
@@ -2392,9 +2578,20 @@ private fun OrderConfirmDialog(
                     strong = true,
                 )
                 OrderRow("成交后可用资金", "${formatCoins(order.afterCoins)} 金币")
+                Text(
+                    text = if (order.isBuy) {
+                        "市价买入从卖一逐档吃单，成交价可能略高于现价；" +
+                            "盘口挂单不足时只能部分成交。"
+                    } else {
+                        "市价卖出从买一逐档吃单，成交价可能略低于现价；" +
+                            "盘口挂单不足时只能部分成交。"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (order.isAfterHours) {
                     Text(
-                        text = "当前为休市时段，将按最近收盘价模拟成交。",
+                        text = "当前为休市时段，按最近收盘的盘口快照模拟成交。",
                         style = MaterialTheme.typography.labelSmall,
                         color = GOLD_COLOR,
                     )
@@ -2425,6 +2622,7 @@ private fun OrderConfirmDialog(
 private fun LimitOrderDialog(
     asset: StockAsset,
     isBuy: Boolean,
+    presetPrice: Double?,
     now: Long,
     coins: Int,
     holding: StockHolding?,
@@ -2434,6 +2632,9 @@ private fun LimitOrderDialog(
     onConfirm: (price: Double, quantity: Int) -> Unit,
 ) {
     val currentPrice = asset.priceAt(now)
+    val book = asset.orderBook(now)
+    val bestAsk = book?.bestAsk?.takeIf { it > 0.0 }
+    val bestBid = book?.bestBid?.takeIf { it > 0.0 }
     val prevClose = asset.previousClosePrice(now)
     val lower = if (asset.dailyLimit > 0.0) prevClose * (1.0 - asset.dailyLimit) else 0.0
     val upper = if (asset.dailyLimit > 0.0) {
@@ -2445,8 +2646,8 @@ private fun LimitOrderDialog(
     fun priceInput(value: Double): String =
         String.format(Locale.US, "%.${decimals}f", value)
 
-    var priceText by remember(asset.id, isBuy) {
-        mutableStateOf(priceInput(currentPrice))
+    var priceText by remember(asset.id, isBuy, presetPrice) {
+        mutableStateOf(priceInput(presetPrice ?: currentPrice))
     }
     var quantityText by remember(asset.id, isBuy) {
         mutableStateOf(if (isBuy) "10" else "1")
@@ -2508,13 +2709,28 @@ private fun LimitOrderDialog(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "${asset.ticker} · 现价 ${asset.priceText(currentPrice)} 金币",
+                            text = buildString {
+                                append("${asset.ticker} · 现价 ")
+                                append(asset.priceText(currentPrice))
+                                if (bestBid != null && bestAsk != null) {
+                                    append(" · 买一 ")
+                                    append(asset.priceText(bestBid))
+                                    append(" / 卖一 ")
+                                    append(asset.priceText(bestAsk))
+                                }
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    TextButton(onClick = { priceText = priceInput(currentPrice) }) {
-                        Text("用现价")
+                    TextButton(
+                        onClick = {
+                            priceText = priceInput(
+                                (if (isBuy) bestAsk else bestBid) ?: currentPrice,
+                            )
+                        },
+                    ) {
+                        Text("用盘口价")
                     }
                 }
 
@@ -2669,10 +2885,15 @@ private fun MarginTradeDialog(
 ) {
     val asset = target.asset
     val price = asset.priceAt(now)
+    // 融资买入、买券还券吃卖盘，融券卖出吃买盘；最多按卖一 / 买一估算。
+    val bookPrice = when (target.action) {
+        MarginAction.BUY, MarginAction.COVER -> asset.orderBook(now)?.bestAsk
+        MarginAction.SHORT_SELL -> asset.orderBook(now)?.bestBid
+    }?.takeIf { it > 0.0 } ?: price
     val short = state.shortPosition(asset)
     val maxQuantity = when (target.action) {
-        MarginAction.BUY -> asset.maxBuyQuantity(coins * 2, price)
-        MarginAction.SHORT_SELL -> asset.maxShortQuantity(coins, price)
+        MarginAction.BUY -> asset.maxBuyQuantity(coins * 2, bookPrice)
+        MarginAction.SHORT_SELL -> asset.maxShortQuantity(coins, bookPrice)
         MarginAction.COVER -> short?.quantity ?: 0
     }
     var quantityText by remember(asset.id, target.action) {
@@ -2682,29 +2903,36 @@ private fun MarginTradeDialog(
     val quantityValid = quantity != null && quantity > 0 && quantity <= maxQuantity
     val count = if (quantityValid) quantity ?: 0 else 0
 
-    val cost = if (target.action == MarginAction.BUY && count > 0) {
-        asset.buyCost(count, price)
+    // 按盘口估算滑点后的成交均价与可成交数量。
+    val isBuySide = target.action != MarginAction.SHORT_SELL
+    val quote = if (count > 0) asset.marketQuote(count, isBuySide, now) else null
+    val execCount = quote?.quantity ?: 0
+    val execPrice = quote?.price?.takeIf { it > 0.0 } ?: bookPrice
+    val partial = execCount in 1 until count
+
+    val cost = if (target.action == MarginAction.BUY && execCount > 0) {
+        asset.buyCost(execCount, execPrice)
     } else {
         0
     }
     val ownCoins = minOf(coins, cost)
     val loan = (cost - ownCoins).coerceAtLeast(0)
-    val margin = if (target.action == MarginAction.SHORT_SELL && count > 0) {
-        asset.shortMarginRequired(count, price)
+    val margin = if (target.action == MarginAction.SHORT_SELL && execCount > 0) {
+        asset.shortMarginRequired(execCount, execPrice)
     } else {
         0
     }
-    val coverMargin = short?.marginFor(count) ?: 0
-    val coverPnl = if (short != null && count > 0) {
-        ((short.avgPrice - price) * asset.contractSize * count * asset.leverage)
+    val coverMargin = short?.marginFor(execCount) ?: 0
+    val coverPnl = if (short != null && execCount > 0) {
+        ((short.avgPrice - execPrice) * asset.contractSize * execCount * asset.leverage)
             .toInt()
             .coerceAtLeast(-coverMargin)
     } else {
         0
     }
     val coverRefund = (coverMargin + coverPnl).coerceAtLeast(0)
-    val onePercentPnl = if (count > 0) {
-        (price * 0.01 * asset.contractSize * count * asset.leverage).toInt()
+    val onePercentPnl = if (execCount > 0) {
+        (execPrice * 0.01 * asset.contractSize * execCount * asset.leverage).toInt()
     } else {
         0
     }
@@ -2715,6 +2943,7 @@ private fun MarginTradeDialog(
             "可用资金不足以冻结融券保证金。"
         maxQuantity <= 0 -> "当前没有可归还的融券数量。"
         !quantityValid -> "请输入 1–$maxQuantity 之间的数量。"
+        execCount <= 0 -> "盘口暂时没有可成交的对手盘。"
         else -> null
     }
 
@@ -2797,6 +3026,14 @@ private fun MarginTradeDialog(
                         Text("最多", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+                if (partial) {
+                    Text(
+                        text = "盘口深度不足，预计只成交 $execCount${asset.unit}，" +
+                            "按均价 ${asset.priceText(execPrice)} 估算。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GOLD_COLOR,
+                    )
+                }
 
                 when (target.action) {
                     MarginAction.BUY -> {
@@ -2825,7 +3062,7 @@ private fun MarginTradeDialog(
                             "剩余可用",
                             "${formatCoins((coins - margin).coerceAtLeast(0))} 金币",
                         )
-                        OrderRow("现价下跌 1% 约赚", "${formatCoins(onePercentPnl)} 金币")
+                        OrderRow("成交价下跌 1% 约赚", "${formatCoins(onePercentPnl)} 金币")
                         Text(
                             text = "融券是先卖后买：价格下跌才盈利，上涨会亏损，" +
                                 "最多亏掉这笔保证金。还券时退回保证金并结算盈亏。",
@@ -3002,12 +3239,18 @@ private fun OrderRow(
     }
 }
 
-/** 下单确认框里展示的委托快照。 */
+/** 下单确认框里展示的市价委托快照（按盘口报价预先算好）。 */
 private data class PendingOrder(
     val asset: StockAsset,
     val isBuy: Boolean,
+    /** 用户想成交的数量。 */
+    val requestedQuantity: Int,
+    /** 盘口深度允许成交的数量。 */
     val quantity: Int,
+    /** 吃单后的加权成交均价。 */
     val price: Double,
+    /** 下单时最新价，用于展示滑点。 */
+    val referencePrice: Double,
     val amount: Int,
     val commission: Int,
     val tax: Int,
@@ -3016,22 +3259,35 @@ private data class PendingOrder(
     val afterCoins: Int,
     val isAfterHours: Boolean,
 ) {
+    val slippagePercent: Double
+        get() = if (referencePrice > 0.0 && price > 0.0) {
+            (price - referencePrice) / referencePrice * 100.0
+        } else {
+            0.0
+        }
+
+    /** 盘口深度不足，只能部分成交。 */
+    val partial: Boolean get() = quantity < requestedQuantity
+
     companion object {
         fun buy(
             asset: StockAsset,
-            quantity: Int,
-            price: Double,
+            requestedQuantity: Int,
+            quote: MarketQuote,
             coins: Int,
             now: Long,
         ): PendingOrder {
-            val amount = asset.buyAmount(quantity, price)
-            val commission = asset.buyCommission(quantity, price)
+            val quantity = quote.quantity
+            val amount = asset.buyAmount(quantity, quote.price)
+            val commission = asset.buyCommission(quantity, quote.price)
             val total = amount + commission
             return PendingOrder(
                 asset = asset,
                 isBuy = true,
+                requestedQuantity = requestedQuantity,
                 quantity = quantity,
-                price = price,
+                price = quote.price,
+                referencePrice = quote.referencePrice,
                 amount = amount,
                 commission = commission,
                 tax = 0,
@@ -3044,20 +3300,23 @@ private data class PendingOrder(
         fun sell(
             asset: StockAsset,
             holding: StockHolding,
-            quantity: Int,
-            price: Double,
+            requestedQuantity: Int,
+            quote: MarketQuote,
             coins: Int,
             now: Long,
         ): PendingOrder {
-            val amount = asset.sellAmount(holding, quantity, price)
+            val quantity = quote.quantity
+            val amount = asset.sellAmount(holding, quantity, quote.price)
             val commission = asset.sellCommission(amount)
             val tax = asset.sellTax(amount)
             val total = (amount - commission - tax).coerceAtLeast(0)
             return PendingOrder(
                 asset = asset,
                 isBuy = false,
+                requestedQuantity = requestedQuantity,
                 quantity = quantity,
-                price = price,
+                price = quote.price,
+                referencePrice = quote.referencePrice,
                 amount = amount,
                 commission = commission,
                 tax = tax,
@@ -3069,10 +3328,11 @@ private data class PendingOrder(
     }
 }
 
-/** 打开限价委托对话框时记录的目标品种与方向。 */
+/** 打开限价委托对话框时记录的目标品种、方向与可选的盘口预填价。 */
 private data class LimitOrderTarget(
     val asset: StockAsset,
     val isBuy: Boolean,
+    val presetPrice: Double? = null,
 )
 
 /** 委托失效时间：MM-dd HH:mm（北京时间）。 */

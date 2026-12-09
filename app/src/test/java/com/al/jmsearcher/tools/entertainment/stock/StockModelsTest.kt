@@ -2,9 +2,12 @@ package com.al.jmsearcher.tools.entertainment.stock
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 import kotlin.math.roundToInt
 
 class StockModelsTest {
@@ -187,9 +190,9 @@ class StockModelsTest {
     }
 
     @Test
-    fun `买入佣金按千分之一四舍五入`() {
-        assertEquals(0, tradeFee(100))
-        assertEquals(0, tradeFee(499))
+    fun `买入佣金按千分之一四舍五入且最低一金币`() {
+        assertEquals(1, tradeFee(100))
+        assertEquals(1, tradeFee(499))
         assertEquals(1, tradeFee(1_000))
         assertEquals(10, tradeFee(10_000))
         assertEquals(0, tradeFee(-5))
@@ -207,7 +210,7 @@ class StockModelsTest {
             timeMillis = TEST_NOW,
         )
         assertTrue(result.executed)
-        assertEquals(-100, result.coinDelta)
+        assertEquals(-101, result.coinDelta)
         assertEquals(5, result.quantity)
 
         val holding = result.state.holding(asset)
@@ -217,7 +220,7 @@ class StockModelsTest {
         assertEquals(100, result.state.costBasis())
         assertEquals(1, result.state.history.size)
         assertTrue(result.state.history.first().isBuy)
-        assertEquals(0, result.state.history.first().fee)
+        assertEquals(1, result.state.history.first().fee)
     }
 
     @Test
@@ -251,7 +254,8 @@ class StockModelsTest {
 
     @Test
     fun `买满不会超过可用资金`() {
-        assertEquals(10, asset.maxBuyQuantity(200, 20.0))
+        // 10 股需要 200 金币，再加 1 金币最低佣金，200 金币只能买 9 股。
+        assertEquals(9, asset.maxBuyQuantity(200, 20.0))
         assertEquals(0, asset.maxBuyQuantity(19, 20.0))
         // 50 股需要 1000 金币，再加 1 金币手续费，所以只能买 49 股。
         assertEquals(49, asset.maxBuyQuantity(1_000, 20.0))
@@ -264,10 +268,10 @@ class StockModelsTest {
             .state
         val result = bought.sell(asset, quantity = 2, price = 24.0, timeMillis = NEXT_DAY)
         assertTrue(result.executed)
-        // 成本 40，浮动盈利 8，合计 48。
-        assertEquals(48, result.coinDelta)
+        // 成本 40，浮动盈利 8，扣 1 金币佣金后到账 47。
+        assertEquals(47, result.coinDelta)
         assertEquals(3, result.state.quantity(asset))
-        assertEquals(8, result.state.realizedCoins)
+        assertEquals(7, result.state.realizedCoins)
         assertTrue(result.state.realizedCoins > 0)
     }
 
@@ -278,10 +282,10 @@ class StockModelsTest {
             .state
         val result = bought.sell(asset, quantity = 99, price = 24.0, timeMillis = NEXT_DAY)
         assertEquals(5, result.quantity)
-        assertEquals(120, result.coinDelta)
+        assertEquals(119, result.coinDelta)
         assertNull(result.state.holding(asset))
         assertTrue(result.state.holdings.isEmpty())
-        assertEquals(20, result.state.realizedCoins)
+        assertEquals(19, result.state.realizedCoins)
     }
 
     @Test
@@ -381,7 +385,7 @@ class StockModelsTest {
     fun `期货只占用三分之一保证金但盈亏按三倍计算`() {
         val oil = StockAsset.FU_OIL
         assertEquals(3, oil.leverage)
-        assertEquals(20, oil.buyCost(1, 60.0))
+        assertEquals(21, oil.buyCost(1, 60.0))
 
         val state = StockState()
             .buy(oil, quantity = 1, price = 60.0, availableCoins = 100, timeMillis = TEST_NOW)
@@ -463,8 +467,9 @@ class StockModelsTest {
     }
 
     @Test
-    fun `限价买入触及委托价后按现价成交并退回差额`() {
+    fun `限价买入触及卖一后按盘口价成交并退回差额`() {
         val current = asset.priceAt(TEST_NOW)
+        val ask = asset.orderBook(TEST_NOW)!!.bestAsk
         val limitPrice = current + 5.0
         val frozen = asset.buyCost(10, limitPrice)
         val settlement = StockState(
@@ -482,7 +487,8 @@ class StockModelsTest {
         assertTrue(settlement.state.orders.isEmpty())
         assertEquals(10, settlement.state.quantity(asset))
         val fill = settlement.fills.single()
-        assertEquals(current, fill.price, 0.0)
+        assertEquals(ask, fill.price, 0.0)
+        assertTrue("限价单应按盘口价成交，不高于委托价", fill.price <= limitPrice)
         assertEquals(frozen - asset.buyCost(10, fill.price), settlement.cashDelta)
         assertTrue(settlement.cashDelta > 0)
     }
@@ -685,7 +691,7 @@ class StockModelsTest {
         val bought = StockState().buyOnMargin(
             asset = asset,
             quantity = 10,
-            price = 20.0,
+            price = 19.9,
             coins = 100,
             timeMillis = TEST_NOW,
         )
@@ -696,7 +702,8 @@ class StockModelsTest {
 
         val sold = bought.state.sell(asset, 10, 20.0, NEXT_DAY)
         assertTrue(sold.executed)
-        assertEquals(100, sold.coinDelta)
+        // 卖出 200 金币，扣 1 金币佣金后先还 100 负债，剩 99 到账。
+        assertEquals(99, sold.coinDelta)
         assertEquals(0, sold.state.marginDebt)
     }
 
@@ -801,6 +808,107 @@ class StockModelsTest {
         )
         val restored = decodeStockState(encodeStockState(state))
         assertEquals(state, restored)
+    }
+
+    @Test
+    fun `五档盘口价格有序且买卖价差最小`() {
+        val book = asset.orderBook(TEST_NOW)!!
+        assertEquals(5, book.bids.size)
+        assertEquals(5, book.asks.size)
+        assertTrue(book.bestBid > 0.0)
+        assertEquals(asset.tickSize, book.bestAsk - book.bestBid, 1e-9)
+        assertTrue(book.bids.all { it.quantity > 0 })
+        assertTrue(book.asks.all { it.quantity > 0 })
+        assertTrue(book.bids.zipWithNext().all { (a, b) -> a.price > b.price })
+        assertTrue(book.asks.zipWithNext().all { (a, b) -> a.price < b.price })
+        assertTrue(book.bidDepth > 0)
+        assertTrue(book.askDepth > 0)
+    }
+
+    @Test
+    fun `盘口在休市时停留在最近收盘`() {
+        // 收盘后的两个时刻都停在 15:00 的盘口快照。
+        val first = asset.orderBook(TEST_NOW + 6 * HOUR)
+        val later = asset.orderBook(TEST_NOW + 12 * HOUR)
+        assertEquals(first, later)
+    }
+
+    @Test
+    fun `市价买入按深度加权成交并产生滑点`() {
+        val book = asset.orderBook(TEST_NOW)!!
+        // 吃穿卖一至卖三，成交均价会高于卖一，也高于最新价。
+        val quantity = book.asks.take(3).sumOf { it.quantity } + 20
+        val quote = asset.marketQuote(quantity, isBuy = true, now = TEST_NOW)
+        assertEquals(quantity, quote.quantity)
+        assertTrue(quote.price > book.bestAsk)
+        assertTrue(quote.price > quote.referencePrice)
+        assertTrue(quote.slippagePercent > 0.0)
+
+        // 卖出吃买一至买三，成交均价低于买一。
+        val sellQuantity = book.bids.take(3).sumOf { it.quantity } + 20
+        val sellQuote = asset.marketQuote(sellQuantity, isBuy = false, now = TEST_NOW)
+        assertEquals(sellQuantity, sellQuote.quantity)
+        assertTrue(sellQuote.price < book.bestBid)
+        assertTrue(sellQuote.slippagePercent < 0.0)
+    }
+
+    @Test
+    fun `市价单数量受盘口深度限制`() {
+        val book = asset.orderBook(TEST_NOW)!!
+        val quote = asset.marketQuote(book.askDepth + 1_000, isBuy = true, now = TEST_NOW)
+        assertEquals(book.askDepth, quote.quantity)
+
+        val sellQuote = asset.marketQuote(
+            book.bidDepth + 1_000,
+            isBuy = false,
+            now = TEST_NOW,
+        )
+        assertEquals(book.bidDepth, sellQuote.quantity)
+    }
+
+    @Test
+    fun `逆回购没有盘口并按固定价成交`() {
+        val repo = StockAsset.REPO_GC001
+        assertNull(repo.orderBook(TEST_NOW))
+        val quote = repo.marketQuote(10, isBuy = true, now = TEST_NOW)
+        assertEquals(10.0, quote.price, 0.0)
+        assertEquals(10, quote.quantity)
+        assertEquals(0.0, quote.slippagePercent, 0.0)
+    }
+
+    @Test
+    fun `限价买入低于卖一时不成交`() {
+        val current = asset.priceAt(TEST_NOW)
+        val limitPrice = current - 1.0
+        val settlement = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = 1,
+                    limitPrice = limitPrice,
+                    frozenCoins = asset.buyCost(1, limitPrice),
+                ),
+            ),
+        ).matchOrders(TEST_NOW)
+
+        assertFalse(settlement.changed)
+        assertTrue(settlement.fills.isEmpty())
+        assertEquals(1, settlement.state.orders.size)
+    }
+
+    @Test
+    fun `节假日休市且不生成交易时段`() {
+        val calendar = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"))
+        calendar.clear()
+        // 2025-10-01 周三，国庆节。
+        calendar.set(2025, Calendar.OCTOBER, 1, 10, 0, 0)
+        val holiday = calendar.timeInMillis
+        assertEquals(MarketPhase.HOLIDAY, StockMarket.CN.statusAt(holiday).phase)
+        assertNotEquals(MarketPhase.HOLIDAY, StockMarket.FX.statusAt(holiday).phase)
+        assertTrue(
+            StockMarket.CN.recentTradingDays(holiday, 5)
+                .all { it.dayIndex < beijingDayIndex(holiday) },
+        )
     }
 
     private fun order(

@@ -43,7 +43,8 @@ internal enum class MarketPhase(val label: String) {
     OPEN("交易中"),
     LUNCH("午间休市"),
     CLOSED("已收盘"),
-    WEEKEND("休市"),
+    WEEKEND("周末休市"),
+    HOLIDAY("节假日休市"),
 }
 
 /**
@@ -119,12 +120,13 @@ internal enum class StockMarket(
             current != null -> MarketPhase.OPEN
             lunch -> MarketPhase.LUNCH
             weekdayOf(today) >= 5 -> MarketPhase.WEEKEND
+            isHoliday(today) -> MarketPhase.HOLIDAY
             else -> MarketPhase.CLOSED
         }
         val detail = when (phase) {
             MarketPhase.OPEN -> "距收盘 ${formatCountdown(dayEnd - now)}"
             MarketPhase.LUNCH -> "${formatClock(nextOpen)} 恢复交易"
-            MarketPhase.CLOSED, MarketPhase.WEEKEND ->
+            MarketPhase.CLOSED, MarketPhase.WEEKEND, MarketPhase.HOLIDAY ->
                 "距开盘 ${formatCountdown(nextOpen - now)}"
         }
         return MarketState(
@@ -148,6 +150,7 @@ internal enum class StockMarket(
         val list = ArrayList<Session>(sessions.size * (backDays + forwardDays + 1))
         for (day in today - backDays..today + forwardDays) {
             if (weekdayOf(day) >= 5) continue
+            if (isHoliday(day)) continue
             sessions.forEach { definition ->
                 val start = day * DAY_MILLIS -
                     BEIJING_OFFSET_MILLIS +
@@ -210,7 +213,111 @@ internal enum class StockMarket(
         return all.last { beijingDayIndex(it.start) == day }.end
     }
 
+    /** 是否是该市场的休市节假日；外汇市场只在周末休市，不设节假日。 */
+    private fun isHoliday(dayIndex: Long): Boolean = when (this) {
+        CN -> dayIndex in CN_HOLIDAYS
+        HK -> dayIndex in HK_HOLIDAYS
+        US -> dayIndex in US_HOLIDAYS
+        FX -> false
+    }
+
     private data class Session(val start: Long, val end: Long)
+}
+
+/**
+ * 模拟盘使用的节假日表（2025–2027）。
+ *
+ * 只影响开闭市与限价委托的回放，不涉及真实交易所公告；跨年后可以按
+ * 新的放假安排继续补充。日期按北京时间的自然日计算。
+ */
+private val CN_HOLIDAYS = holidayDays(
+    // 2025
+    "2025-01-01",
+    "2025-01-28", "2025-01-29", "2025-01-30", "2025-01-31", "2025-02-03", "2025-02-04",
+    "2025-04-04",
+    "2025-05-01", "2025-05-02", "2025-05-05",
+    "2025-06-02",
+    "2025-10-01", "2025-10-02", "2025-10-03", "2025-10-06", "2025-10-07", "2025-10-08",
+    // 2026
+    "2026-01-01", "2026-01-02",
+    "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20",
+    "2026-04-06",
+    "2026-05-01", "2026-05-04", "2026-05-05",
+    "2026-06-19",
+    "2026-09-25",
+    "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07",
+    // 2027
+    "2027-01-01",
+    "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10", "2027-02-11",
+    "2027-04-05",
+    "2027-05-03", "2027-05-04",
+    "2027-06-09",
+    "2027-09-15",
+    "2027-10-01", "2027-10-04", "2027-10-05", "2027-10-06", "2027-10-07",
+)
+
+private val HK_HOLIDAYS = holidayDays(
+    // 2025
+    "2025-01-01",
+    "2025-01-29", "2025-01-30", "2025-01-31",
+    "2025-04-04", "2025-04-18", "2025-04-21",
+    "2025-05-01", "2025-05-05",
+    "2025-07-01",
+    "2025-10-01", "2025-10-07", "2025-10-29",
+    "2025-12-25", "2025-12-26",
+    // 2026
+    "2026-01-01",
+    "2026-02-17", "2026-02-18", "2026-02-19",
+    "2026-04-03", "2026-04-06", "2026-04-07",
+    "2026-05-01", "2026-05-25",
+    "2026-06-19",
+    "2026-07-01",
+    "2026-10-01", "2026-10-19", "2026-10-26",
+    "2026-12-25",
+    // 2027
+    "2027-01-01",
+    "2027-02-06", "2027-02-08",
+    "2027-03-26", "2027-03-29",
+    "2027-04-05",
+    "2027-05-03", "2027-05-13",
+    "2027-06-09",
+    "2027-07-01",
+    "2027-10-01", "2027-10-08", "2027-10-15",
+    "2027-12-27",
+)
+
+private val US_HOLIDAYS = holidayDays(
+    // 2025
+    "2025-01-01", "2025-01-20", "2025-02-17", "2025-04-18",
+    "2025-05-26", "2025-06-19", "2025-07-04", "2025-09-01",
+    "2025-11-27", "2025-12-25",
+    // 2026
+    "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03",
+    "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07",
+    "2026-11-26", "2026-12-25",
+    // 2027
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26",
+    "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06",
+    "2027-11-25", "2027-12-24",
+)
+
+/** 把 "yyyy-MM-dd" 日期换算成北京时间的天数序号集合。 */
+private fun holidayDays(vararg dates: String): Set<Long> {
+    val zone = TimeZone.getTimeZone("Asia/Shanghai")
+    return dates.map { date ->
+        val parts = date.split("-")
+        val calendar = Calendar.getInstance(zone)
+        calendar.clear()
+        calendar.set(
+            parts[0].toInt(),
+            parts[1].toInt() - 1,
+            parts[2].toInt(),
+            0,
+            0,
+            0,
+        )
+        beijingDayIndex(calendar.timeInMillis)
+    }.toSet()
 }
 
 /** 某一时刻的市场快照，价格计算与界面展示共用。 */
@@ -258,6 +365,52 @@ internal data class DailyBar(
     val close: Double,
 ) {
     val isUp: Boolean get() = close >= open
+}
+
+/** 五档盘口中的一档：价格与可成交数量。 */
+internal data class OrderBookLevel(
+    val price: Double,
+    val quantity: Int,
+)
+
+/** 某一时刻的五档买卖盘；买一 / 卖一在列表最前。 */
+internal data class OrderBook(
+    val bids: List<OrderBookLevel>,
+    val asks: List<OrderBookLevel>,
+) {
+    val bestBid: Double get() = bids.firstOrNull()?.price ?: 0.0
+
+    val bestAsk: Double get() = asks.firstOrNull()?.price ?: 0.0
+
+    val mid: Double
+        get() = if (bestBid > 0.0 && bestAsk > 0.0) {
+            (bestBid + bestAsk) / 2.0
+        } else {
+            bestBid
+        }
+
+    val bidDepth: Int get() = bids.sumOf { it.quantity }
+
+    val askDepth: Int get() = asks.sumOf { it.quantity }
+}
+
+/**
+ * 市价单的盘口报价。
+ *
+ * [price] 是吃掉对手盘多档之后的成交量加权均价，[quantity] 是盘口
+ * 实际能成交的数量；[referencePrice] 是下单时的最新价，用于展示滑点。
+ */
+internal data class MarketQuote(
+    val price: Double,
+    val quantity: Int,
+    val referencePrice: Double,
+) {
+    val slippagePercent: Double
+        get() = if (referencePrice > 0.0 && price > 0.0) {
+            (price - referencePrice) / referencePrice * 100.0
+        } else {
+            0.0
+        }
 }
 
 /**
@@ -684,6 +837,22 @@ internal enum class StockAsset(
     val stampDutyApplicable: Boolean
         get() = exchange == StockMarket.CN && category == AssetCategory.STOCK
 
+    /** 最小报价单位：转债、期权 0.001，外汇 0.0001，其余 0.01。 */
+    val tickSize: Double
+        get() = when (category) {
+            AssetCategory.BOND, AssetCategory.OPTION -> 0.001
+            AssetCategory.FOREX -> 0.0001
+            else -> 0.01
+        }
+
+    /** 买卖价差包含几个最小报价单位；逆回购按固定价成交。 */
+    val spreadTicks: Int
+        get() = when (category) {
+            AssetCategory.REPO -> 0
+            AssetCategory.FOREX, AssetCategory.OPTION -> 2
+            else -> 1
+        }
+
     val isOption: Boolean get() = category == AssetCategory.OPTION
 
     val isRepo: Boolean get() = category == AssetCategory.REPO
@@ -737,6 +906,92 @@ internal enum class StockAsset(
             val base = rawPriceAt(state.prevCloseTime)
             clampedPrice(state.effectiveTime, base)
         }
+    }
+
+    /**
+     * 生成当前时刻的五档买卖盘。
+     *
+     * 卖一从最新价上方开始、买一从下方开始，价差由 [spreadTicks] 决定；
+     * 每档数量用固定种子的噪声生成，同一分钟内保持不变，越深的档位
+     * 挂单越多。涨跌停之外的档位数量为 0，代表已经没有对手盘。
+     *
+     * 逆回购按固定价格成交，没有盘口，返回 null。
+     */
+    fun orderBook(now: Long): OrderBook? {
+        if (isRepo) return null
+        val state = exchange.statusAt(now)
+        val bookTime = state.effectiveTime
+        val mid = priceAt(now)
+        val tick = tickSize
+        val half = spreadTicks / 2
+        val bestBid = roundToTick(mid - half * tick)
+        val bestAsk = roundToTick(bestBid + spreadTicks * tick)
+        val prevClose = previousClosePrice(now)
+        val lower = if (dailyLimit > 0.0) prevClose * (1.0 - dailyLimit) else 0.0
+        val upper = if (dailyLimit > 0.0) prevClose * (1.0 + dailyLimit) else Double.MAX_VALUE
+        val slot = bookTime / (5 * MINUTE_MILLIS)
+        val seed = id.hashCode()
+        // 每档的基准挂单量；价格越低、杠杆越高，盘口单位数量越少。
+        val baseLot = when {
+            contractSize >= 100 -> 24
+            contractSize > 1 -> 12
+            leverage > 1 -> 36
+            category == AssetCategory.BOND -> 160
+            basePrice < 2.0 -> 3_600
+            basePrice < 8.0 -> 1_800
+            basePrice < 30.0 -> 800
+            else -> 420
+        }
+
+        fun quantityAt(side: Int, level: Int, price: Double): Int {
+            if (price < lower - tick / 2 || price > upper + tick / 2) return 0
+            val random = (
+                noise(seed + side * 31 + level * 17, slot + level * 11L) + 1.0
+                ) / 2.0
+            val depth = 1.0 + level * 0.45
+            return (baseLot * depth * (0.55 + random * 0.9))
+                .roundToInt()
+                .coerceAtLeast(1)
+        }
+
+        val bids = List(5) { index ->
+            val price = roundToTick(bestBid - index * tick)
+            OrderBookLevel(price, quantityAt(side = 1, level = index, price = price))
+        }
+        val asks = List(5) { index ->
+            val price = roundToTick(bestAsk + index * tick)
+            OrderBookLevel(price, quantityAt(side = 2, level = index, price = price))
+        }
+        return OrderBook(bids = bids, asks = asks)
+    }
+
+    /**
+     * 市价单报价：从买一 / 卖一开始逐档吃单，返回加权均价与可成交数量。
+     *
+     * 成交量受盘口深度限制；盘口某一侧被涨跌停清空时 [MarketQuote.quantity]
+     * 为 0，界面会提示暂时没有对手盘。
+     */
+    fun marketQuote(quantity: Int, isBuy: Boolean, now: Long): MarketQuote {
+        val reference = priceAt(now)
+        if (quantity <= 0) return MarketQuote(reference, 0, reference)
+        val book = orderBook(now) ?: return MarketQuote(reference, quantity, reference)
+        val levels = if (isBuy) book.asks else book.bids
+        var remaining = quantity
+        var notional = 0.0
+        var filled = 0
+        levels.forEach { level ->
+            if (remaining <= 0 || level.quantity <= 0) return@forEach
+            val take = minOf(remaining, level.quantity)
+            notional += level.price * take
+            filled += take
+            remaining -= take
+        }
+        if (filled <= 0) return MarketQuote(reference, 0, reference)
+        return MarketQuote(
+            price = roundToTick(notional / filled),
+            quantity = filled,
+            referencePrice = reference,
+        )
     }
 
     /** 上一交易日收盘价（已按最小报价单位取整）。 */
@@ -989,14 +1244,8 @@ internal enum class StockAsset(
         return roundToTick(bounded)
     }
 
-    private fun roundToTick(value: Double): Double {
-        val tick = when (category) {
-            AssetCategory.BOND, AssetCategory.OPTION -> 0.001
-            AssetCategory.FOREX -> 0.0001
-            else -> 0.01
-        }
-        return (value / tick).roundToInt() * tick
-    }
+    private fun roundToTick(value: Double): Double =
+        (value / tickSize).roundToInt() * tickSize
 
     companion object {
         fun fromId(id: String?): StockAsset? = entries.firstOrNull { it.id == id }
@@ -1099,8 +1348,32 @@ internal data class OrderSettlement(
         get() = fills.isNotEmpty() || expired.isNotEmpty()
 }
 
-private fun StockOrder.matchesPrice(price: Double): Boolean =
-    if (isBuy) price <= limitPrice else price >= limitPrice
+/**
+ * 限价单在 [time] 的最优可成交价。
+ *
+ * 买入看卖盘：只要卖一及更深的档位中有价格不高于委托价的挂单，就按
+ * 其中最优先的一档成交（价格改善）；卖出对称地看买盘。盘口某一侧因
+ * 涨跌停被清空时没有对手盘，委托继续等待。
+ */
+private fun StockAsset.limitFillPrice(
+    isBuy: Boolean,
+    limitPrice: Double,
+    time: Long,
+): Double? {
+    val book = orderBook(time)
+    if (book == null) {
+        val price = priceAt(time)
+        return if (if (isBuy) price <= limitPrice else price >= limitPrice) price else null
+    }
+    val levels = if (isBuy) book.asks else book.bids
+    return levels.firstOrNull { level ->
+        level.quantity > 0 && if (isBuy) {
+            level.price <= limitPrice + 1e-9
+        } else {
+            level.price >= limitPrice - 1e-9
+        }
+    }?.price
+}
 
 private fun StockOrder.findFill(
     asset: StockAsset,
@@ -1110,25 +1383,21 @@ private fun StockOrder.findFill(
     if (!backfill) {
         val market = asset.marketState(now)
         if (!market.isOpen) return null
-        val price = asset.priceAt(now)
-        return if (matchesPrice(price)) {
-            OrderFill(assetId, isBuy, quantity, price, now)
-        } else {
-            null
-        }
+        val price = asset.limitFillPrice(isBuy, limitPrice, now) ?: return null
+        return OrderFill(assetId, isBuy, quantity, price, now)
     }
     val end = minOf(now, validUntil)
     var time = placedAt + MINUTE_MILLIS
     while (time <= end) {
         val market = asset.marketState(time)
         if (market.isOpen) {
-            val price = asset.priceAt(time)
-            if (matchesPrice(price)) {
+            val price = asset.limitFillPrice(isBuy, limitPrice, time)
+            if (price != null) {
                 return OrderFill(assetId, isBuy, quantity, price, time)
             }
             time += MINUTE_MILLIS
         } else {
-            // 跳过午休、收盘和周末，避免逐分钟空转。
+            // 跳过午休、收盘和节假日，避免逐分钟空转。
             time = maxOf(market.nextOpen, time + MINUTE_MILLIS)
         }
     }
@@ -1721,8 +1990,11 @@ internal const val DAY_MILLIS = 86_400_000L
 private const val MINUTE_MILLIS = 60_000L
 private const val BEIJING_OFFSET_MILLIS = 8 * 3_600_000L
 
-/** 佣金比例：0.1%，按金币四舍五入，金额太小时可以为零。 */
+/** 佣金比例：0.1%，最低 1 金币，和券商的最低佣金一致。 */
 internal const val TRADE_FEE_RATE = 0.001
+
+/** 每笔交易的最低佣金。 */
+internal const val MIN_TRADE_FEE = 1
 
 /** A 股卖出印花税：0.05%。 */
 internal const val STAMP_DUTY_RATE = 0.0005
@@ -1736,10 +2008,10 @@ internal const val MAX_TRADE_HISTORY = 50
 /** 同时存在的限价委托上限。 */
 internal const val MAX_PENDING_ORDERS = 20
 
-/** 佣金；金额越大越接近千分之一。 */
+/** 佣金；金额越大越接近千分之一，单笔最低 [MIN_TRADE_FEE] 金币。 */
 internal fun tradeFee(amount: Int): Int {
     if (amount <= 0) return 0
-    return (amount * TRADE_FEE_RATE).roundToInt()
+    return (amount * TRADE_FEE_RATE).roundToInt().coerceAtLeast(MIN_TRADE_FEE)
 }
 
 /** 印花税；仅在卖出 A 股股票时调用。 */
