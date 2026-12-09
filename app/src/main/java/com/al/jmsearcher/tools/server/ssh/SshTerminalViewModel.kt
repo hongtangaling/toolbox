@@ -405,6 +405,19 @@ internal class SshTerminalViewModel(application: Application) : AndroidViewModel
                         timeoutMs = COMMAND_TIMEOUT_MS,
                         isCanceled = { commandCanceled.get() },
                         onChannelReady = { channel -> runningChannel = channel },
+                        onOutput = { partialOutput ->
+                            // 回调来自 IO 线程；切回主线程更新 Compose 状态，
+                            // 让 docker logs -f 这类长驻命令边执行边显示输出。
+                            viewModelScope.launch {
+                                updateEntry(entry.id) { current ->
+                                    if (current.state == SshEntryState.Running) {
+                                        current.copy(output = partialOutput)
+                                    } else {
+                                        current
+                                    }
+                                }
+                            }
+                        },
                     )
                 }
             }

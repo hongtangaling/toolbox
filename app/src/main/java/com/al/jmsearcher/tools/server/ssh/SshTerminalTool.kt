@@ -1239,10 +1239,23 @@ private fun SshTerminalPane(
     val transcriptScroll = rememberScrollState()
     val promptFontSize = if (expanded) 14.sp else 13.sp
     val promptLineHeight = if (expanded) 21.sp else 19.sp
+    // 记住上一次布局后的最大滚动量，用来判断用户是否停留在底部附近。
+    var lastMaxScroll by remember { mutableStateOf(0) }
 
     LaunchedEffect(transcript) {
         withFrameNanos { }
-        transcriptScroll.animateScrollTo(transcriptScroll.maxValue)
+        val maxScroll = transcriptScroll.maxValue
+        val wasNearBottom = lastMaxScroll == 0 ||
+            transcriptScroll.value >= lastMaxScroll - 24
+        lastMaxScroll = maxScroll
+        // 流式输出时若用户向上翻看历史，就不要把他拉回底部。
+        if (wasNearBottom) {
+            if (viewModel.commandRunning) {
+                transcriptScroll.scrollTo(maxScroll)
+            } else {
+                transcriptScroll.animateScrollTo(maxScroll)
+            }
+        }
     }
 
     Column(
@@ -1481,7 +1494,20 @@ private fun SshTranscriptEntry(
                         color = TerminalAmber,
                     )
                     Spacer(Modifier.width(8.dp))
-                    TerminalLine("执行中…", TerminalAmber)
+                    TerminalLine(
+                        text = if (entry.output.isEmpty()) "执行中…" else "输出中…",
+                        color = TerminalAmber,
+                    )
+                }
+                // 长驻命令（如 docker logs -f）边执行边显示已经收到的输出。
+                if (entry.output.isNotEmpty()) {
+                    Text(
+                        text = entry.output,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = TerminalText,
+                    )
                 }
             }
 

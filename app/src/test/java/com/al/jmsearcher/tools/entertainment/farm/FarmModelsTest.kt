@@ -144,6 +144,66 @@ class FarmModelsTest {
     }
 
     @Test
+    fun `开垦土地扣除金币并扩大网格`() {
+        val state = FarmState(coins = 1_000).expand()
+        assertEquals(4, state.gridSize)
+        assertEquals(16, state.plots.size)
+        assertEquals(1_000 - 150, state.coins)
+        assertFalse(state.isFullyExpanded)
+    }
+
+    @Test
+    fun `开垦保留原有作物位置`() {
+        val before = FarmState(coins = 1_000)
+            .plant(0, CropType.TURNIP, start)
+            .plant(4, CropType.TOMATO, start)
+            .expand()
+        // 旧网格第 1 行第 1 列（下标 4）在新 4×4 网格里是下标 5。
+        assertEquals(CropType.TURNIP, before.plot(0).crop)
+        assertTrue(before.plot(4).isEmpty)
+        assertEquals(CropType.TOMATO, before.plot(5).crop)
+    }
+
+    @Test
+    fun `金币不足不能开垦`() {
+        val state = FarmState(coins = 149)
+        assertEquals(state, state.expand())
+        assertEquals(3, state.gridSize)
+    }
+
+    @Test
+    fun `最多开垦到五乘五`() {
+        val state = FarmState(coins = 10_000).expand().expand()
+        assertEquals(5, state.gridSize)
+        assertEquals(25, state.plots.size)
+        assertTrue(state.isFullyExpanded)
+        assertEquals(state, state.expand())
+        assertEquals(10_000 - 150 - 600, state.coins)
+    }
+
+    @Test
+    fun `存档编码解码保留开垦后的网格`() {
+        val state = FarmState(coins = 1_000)
+            .plant(4, CropType.CORN, start)
+            .expand()
+        val restored = decodeFarmState(encodeFarmState(state))
+        assertEquals(4, restored.gridSize)
+        assertEquals(16, restored.plots.size)
+        assertEquals(state, restored)
+        assertEquals(CropType.CORN, restored.plot(5).crop)
+    }
+
+    @Test
+    fun `旧版存档没有网格尺寸时按三乘三读取`() {
+        val legacy = decodeFarmState(
+            """{"coins":120,"harvests":2,"plots":[null,null,null,null,null,null,null,null,null]}""",
+        )
+        assertEquals(3, legacy.gridSize)
+        assertEquals(9, legacy.plots.size)
+        assertEquals(120, legacy.coins)
+    }
+
+    @Test
     fun `每种作物都有六帧且资源有效`() {
         CropType.entries.forEach { crop ->
             assertEquals("${crop.displayName}应有六帧贴图", 6, crop.frames.size)

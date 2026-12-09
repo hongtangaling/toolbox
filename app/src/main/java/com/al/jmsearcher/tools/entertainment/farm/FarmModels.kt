@@ -161,14 +161,21 @@ internal data class FarmPlot(
 /**
  * 整个农场的存档状态。
  *
+ * [gridSize] 是当前农场边长：初始 3×3，花金币可逐级扩到 5×5。
  * 所有时间都以调用方传入的 [now]（毫秒时间戳）为准，方便单元测试，
  * 也不依赖设备时钟之外的任何服务。
  */
 internal data class FarmState(
     val coins: Int = STARTING_COINS,
     val harvests: Int = 0,
-    val plots: List<FarmPlot> = List(PLOT_COUNT) { FarmPlot() },
+    val gridSize: Int = MIN_GRID_SIZE,
+    val plots: List<FarmPlot> = List(gridSize * gridSize) { FarmPlot() },
 ) {
+
+    val isFullyExpanded: Boolean get() = gridSize >= MAX_GRID_SIZE
+
+    /** 从当前尺寸扩一级需要的金币；已满级时为 0。 */
+    val expansionCost: Int get() = expansionCostFor(gridSize)
 
     fun plot(index: Int): FarmPlot = plots[index]
 
@@ -216,13 +223,44 @@ internal data class FarmState(
         return result
     }
 
+    /**
+     * 开垦新土地：金币足够时把边长加一，并把已有作物平移到新网格的左上角。
+     *
+     * 旧地块的行列保持不变，因此扩展后新增的土地出现在农场的前方两侧，
+     * 已种下的作物仍然属于原来的行列，不会丢失。
+     */
+    fun expand(): FarmState {
+        if (isFullyExpanded || coins < expansionCost) return this
+        val newSize = gridSize + 1
+        val expanded = MutableList(newSize * newSize) { FarmPlot() }
+        for (row in 0 until gridSize) {
+            for (column in 0 until gridSize) {
+                expanded[row * newSize + column] = plots[row * gridSize + column]
+            }
+        }
+        return copy(
+            gridSize = newSize,
+            coins = coins - expansionCost,
+            plots = expanded,
+        )
+    }
+
     fun reset(): FarmState = FarmState()
 
     companion object {
-        const val PLOT_COUNT = 9
-        const val COLUMNS = 3
+        const val MIN_GRID_SIZE = 3
+        const val MAX_GRID_SIZE = 5
+
+        /** 初始农场的边长与地块数，保留这两个常量方便旧代码与测试引用。 */
+        const val COLUMNS = MIN_GRID_SIZE
+        const val PLOT_COUNT = MIN_GRID_SIZE * MIN_GRID_SIZE
+
         const val STARTING_COINS = 50
         const val WATER_BONUS_RATIO = 0.2f
+
+        private val EXPANSION_COSTS = mapOf(3 to 150, 4 to 600)
+
+        fun expansionCostFor(gridSize: Int): Int = EXPANSION_COSTS[gridSize] ?: 0
 
         fun waterBonusMillis(crop: CropType): Long =
             (crop.growMillis * WATER_BONUS_RATIO).toLong()

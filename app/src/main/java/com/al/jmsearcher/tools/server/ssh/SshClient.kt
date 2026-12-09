@@ -40,6 +40,7 @@ internal class SshConnection(
         timeoutMs: Long,
         isCanceled: () -> Boolean,
         onChannelReady: (Channel) -> Unit,
+        onOutput: (String) -> Unit = {},
     ): SshCommandResult {
         if (!session.isConnected) {
             throw SshException("SSH 会话已断开，请重新连接")
@@ -70,6 +71,23 @@ internal class SshConnection(
         var canceled = false
         var timedOut = false
         var truncated = false
+        var lastEmitAt = 0L
+        var emittedBytes = 0
+
+        // 边执行边把已收到的内容推给界面，docker logs -f 这类长驻命令才能
+        // 实时看到日志，而不是等命令结束才一次性显示。按固定间隔节流，
+        // 避免高频输出导致界面持续重组。
+        fun flushOutputIfDue() {
+            val nowMs = System.currentTimeMillis()
+            if (
+                output.size() > emittedBytes &&
+                nowMs - lastEmitAt >= STREAM_INTERVAL_MS
+            ) {
+                lastEmitAt = nowMs
+                emittedBytes = output.size()
+                emitPartialOutput(output, marker, onOutput)
+            }
+        }
 
         try {
             val input = channel.inputStream
@@ -83,6 +101,7 @@ internal class SshConnection(
                     timedOut = true
                     break
                 }
+                flushOutputIfDue()
                 val available = input.available()
                 if (available > 0) {
                     val read = input.read(buffer, 0, minOf(available, buffer.size))
@@ -95,6 +114,8 @@ internal class SshConnection(
                         }
                         val toWrite = minOf(read, remaining)
                         output.write(buffer, 0, toWrite)
+                        flushOutputIfDue()
+
                         if (toWrite < read) {
                             truncated = true
                             break
@@ -192,7 +213,73 @@ internal class SshConnection(
         const val MAX_OUTPUT_BYTES = 600_000
 
         const val POLL_INTERVAL_MS = 25L
+
+        /** 流式推送的最小间隔，避免长驻命令持续刷屏时过度重组界面。 */
+        const val STREAM_INTERVAL_MS = 100L
     }
+}
+
+/**
+ * 把当前已缓冲的输出解码并推送给界面。
+ *
+ * 每帧只做一次全量解析，保证 ANSI 转义、回车覆盖和标记行在增量显示时
+ * 与最终结果保持一致；末尾不完整的多字节字符会留到下一次推送。
+ */
+private fun emitPartialOutput(
+    output: ByteArrayOutputStream,
+    marker: String,
+    onOutput: (String) -> Unit,
+) {
+    if (output.size() == 0) return
+    val decoded = decodeUtf8Prefix(output.toByteArray())
+    val parsed = parseSshOutput(dropIncompleteMarker(decoded, marker), marker)
+    val text = sanitizeSshOutput(parsed.output)
+    runCatching { onOutput(text) }
+}
+
+/**
+ * 末尾如果只有标记的一部分（命令刚结束时常见），先隐藏，避免闪出一截随机串。
+ */
+private fun dropIncompleteMarker(text: String, marker: String): String {
+    val maxLength = minOf(marker.length - 1, text.length)
+    for (length in maxLength downTo 1) {
+        if (text.regionMatches(text.length - length, marker, 0, length)) {
+            return text.substring(0, text.length - length)
+        }
+    }
+    return text
+}
+
+/**
+ * 解码 UTF-8 字节，丢弃末尾不完整的多字节序列。
+ *
+ * SSH 数据按块到达，一个中文字符可能被拆在两次读取之间；直接解码会在
+ * 行尾短暂显示替换字符，因此流式刷新时只解码到最后一个完整字符。
+ */
+internal fun decodeUtf8Prefix(bytes: ByteArray): String {
+    var end = bytes.size
+    var index = end - 1
+    var continuationBytes = 0
+    while (
+        index >= 0 &&
+        continuationBytes < 3 &&
+        (bytes[index].toInt() and 0xC0) == 0x80
+    ) {
+        index--
+        continuationBytes++
+    }
+    if (index < 0) return ""
+
+    val lead = bytes[index].toInt() and 0xFF
+    val expectedLength = when {
+        lead and 0x80 == 0 -> 1
+        lead and 0xE0 == 0xC0 -> 2
+        lead and 0xF0 == 0xE0 -> 3
+        lead and 0xF8 == 0xF0 -> 4
+        else -> 1
+    }
+    if (index + expectedLength > end) end = index
+    return String(bytes, 0, end, Charsets.UTF_8)
 }
 
 /** 建立 SSH 会话前的准备工作：探测或校验服务器主机密钥。 */

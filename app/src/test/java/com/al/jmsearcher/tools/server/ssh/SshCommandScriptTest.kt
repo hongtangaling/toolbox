@@ -79,6 +79,21 @@ class SshCommandScriptTest {
     }
 
     @Test
+    fun `decode utf8 prefix drops incomplete trailing characters`() {
+        assertEquals("", decodeUtf8Prefix(byteArrayOf()))
+        assertEquals("abc", decodeUtf8Prefix("abc".toByteArray(Charsets.UTF_8)))
+
+        val chinese = "日志".toByteArray(Charsets.UTF_8)
+        // 前 3 字节是完整的「日」，第 4 字节只是下一个字的开头。
+        assertEquals("日", decodeUtf8Prefix(chinese.copyOfRange(0, 4)))
+        assertEquals("日志", decodeUtf8Prefix(chinese))
+
+        val emoji = "🚀".toByteArray(Charsets.UTF_8)
+        assertEquals("", decodeUtf8Prefix(emoji.copyOfRange(0, 2)))
+        assertEquals("🚀", decodeUtf8Prefix(emoji))
+    }
+
+    @Test
     fun `sha256 fingerprint matches openssh format`() {
         val keyBytes = "test-host-key".toByteArray()
         val keyBase64 = Base64.getEncoder().encodeToString(keyBytes)

@@ -64,6 +64,7 @@ internal fun encodeFarmState(state: FarmState): String {
     return JSONObject().apply {
         put("coins", state.coins)
         put("harvests", state.harvests)
+        put("gridSize", state.gridSize)
         put("plots", plots)
     }.toString()
 }
@@ -72,10 +73,14 @@ internal fun decodeFarmState(raw: String?): FarmState {
     if (raw.isNullOrBlank()) return FarmState()
     return runCatching {
         val json = JSONObject(raw)
-        val plots = MutableList(FarmState.PLOT_COUNT) { FarmPlot() }
         val array = json.optJSONArray("plots")
+        val gridSize = json.optInt(
+            "gridSize",
+            inferGridSize(array?.length() ?: 0),
+        ).coerceIn(FarmState.MIN_GRID_SIZE, FarmState.MAX_GRID_SIZE)
+        val plots = MutableList(gridSize * gridSize) { FarmPlot() }
         if (array != null) {
-            val count = minOf(array.length(), FarmState.PLOT_COUNT)
+            val count = minOf(array.length(), plots.size)
             for (index in 0 until count) {
                 val item = array.optJSONObject(index) ?: continue
                 val crop = CropType.fromId(item.optString("crop")) ?: continue
@@ -91,7 +96,14 @@ internal fun decodeFarmState(raw: String?): FarmState {
         FarmState(
             coins = json.optInt("coins", FarmState.STARTING_COINS).coerceAtLeast(0),
             harvests = json.optInt("harvests", 0).coerceAtLeast(0),
+            gridSize = gridSize,
             plots = plots,
         )
     }.getOrDefault(FarmState())
+}
+
+/** 旧版存档没有网格尺寸，用已保存的地块数反推；不足九块按三乘三处理。 */
+private fun inferGridSize(plotCount: Int): Int {
+    val side = kotlin.math.sqrt(plotCount.toDouble()).toInt()
+    return side.coerceIn(FarmState.MIN_GRID_SIZE, FarmState.MAX_GRID_SIZE)
 }
