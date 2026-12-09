@@ -1304,9 +1304,19 @@ object StockTool : Tool {
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
-                            "市场快讯：根据模拟行情与账户状态确定性生成，包含转债公告、" +
-                                "持仓异动、转股价值跟踪、市场概览与到期提醒。快讯只作信息" +
-                                "展示，不接入真实资讯，也不会改变价格，不构成投资建议。",
+                            "市场快讯：根据模拟行情与账户状态确定性生成，包含今日事件、" +
+                                "转债公告、持仓异动、转股价值跟踪、市场概览与到期提醒。" +
+                                "「今日事件」描述的是行情本身，会实际影响对应品种当天的" +
+                                "价格；其余条目只作信息展示。快讯不接入真实资讯，" +
+                                "不构成投资建议。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "事件驱动行情：每个市场日（北京时间 6:00 切日）约有 45% 的" +
+                                "品种会抽到一条消息，力度相当于该品种自身波动率的 0.35–0.9 " +
+                                "倍。市场日推进时影响先增强、接近次日 6:00 再回落，因此价格" +
+                                "连续，不开盘跳空。期权与逆回购不参与事件；事件由品种与日期" +
+                                "确定性生成，重进应用不会变，也不接入真实新闻。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -2235,7 +2245,7 @@ private fun StockGuideDialog(onDismiss: () -> Unit) {
 
                     GuideSection("② 四个页面分别看什么") {
                         GuideTerm("行情", "账户概览、模拟指数、每日涨跌竞猜、分类筛选和全部品种。点品种进详情，点右侧星标加自选。")
-                        GuideTerm("详情", "当前品种的现价、分时/K 线（可切换均线、BOLL、RSI、MACD）、市场情绪、五档盘口、持仓，以及买入、卖出、限价、条件单等全部按钮。")
+                        GuideTerm("详情", "当前品种的现价、今日事件、分时/K 线（可切换均线、BOLL、RSI、MACD）、市场情绪、五档盘口、持仓，以及买入、卖出、限价、条件单等全部按钮。")
                         GuideTerm("持仓", "账户卡、当前委托、我的持仓、融券空单、成交记录；绩效报告和清空重开也在这里。")
                         GuideTerm("资讯", "全部市场快讯、这份新手说明书、模拟盘规则与免责声明。")
                     }
@@ -2266,6 +2276,7 @@ private fun StockGuideDialog(onDismiss: () -> Unit) {
                         GuideTerm("MACD", "快慢均线差值与信号线；DIF 在 DEA 上方、柱状图翻红偏多，反之为偏空。")
                         GuideTerm("市场情绪", "把盘口买盘、逐笔主动买入和均线结构加权成 0–100 分，只描述当前模拟盘面。")
                         GuideTerm("涨跌竞猜", "押模拟综合指数收盘涨跌，猜中双倍返还、猜错不退、平局退款，纯娱乐玩法。")
+                        GuideTerm("今日事件", "每个市场日约四成半品种会抽到一条利好或利空消息，会实际影响当天价格；按北京时间 6:00 切日，期权与逆回购不参与。")
 
                         GuideSubheading("下委托")
                         GuideTerm("市价单", "不指定价格，按当前盘口立刻成交，买多了会有滑点。")
@@ -3473,6 +3484,52 @@ private fun AssetDetailCard(
                 }
             }
 
+            asset.currentEvent(now)?.let { event ->
+                val impact = asset.eventPriceImpact(now)
+                val tint = if (event.isPositive) UP_COLOR else DOWN_COLOR
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tint.copy(alpha = 0.10f),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Newspaper,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "今日事件 · ${if (event.isPositive) "偏多" else "偏空"} " +
+                                    formatPercent(impact * 100),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tint,
+                            )
+                            Text(
+                                text = event.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = event.body,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -4015,10 +4072,10 @@ private fun AssetDetailCard(
 }
 
 /**
- * 市场快讯卡片：转债公告、持仓异动、估值跟踪与到期提醒。
+ * 市场快讯卡片：今日事件、转债公告、持仓异动、估值跟踪与到期提醒。
  *
- * 快讯由当前模拟行情与账户状态确定性生成，只作信息展示，不接入真实资讯，
- * 也不会反过来影响价格。
+ * 快讯由当前模拟行情与账户状态确定性生成，不接入真实资讯。「今日事件」
+ * 描述的是行情本身，会实际影响对应品种的价格；其余条目只作信息展示。
  */
 @Composable
 private fun MarketNewsCard(news: List<MarketNews>, showAll: Boolean = false) {

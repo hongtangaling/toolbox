@@ -3,6 +3,7 @@ package com.al.jmsearcher.tools.entertainment.stock
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.floor
@@ -1813,9 +1814,12 @@ internal enum class StockAsset(
         val slow = smoothNoise(seed + 1_933, minutes / 420.0)
         val drift = sin(minutes / 2_880.0 + (seed % 17)) * 0.12
         val wave = fast * 0.35 + mid * 0.5 + slow * 0.9 + drift
+        // 当日事件：在品种自身的波动率上叠加一段方向性偏移。
+        val event = eventPriceImpact(time)
         // 除权除息：先扣掉历年累计分红，再按累计送转因子折算单价，
         // 除权日因此同时出现分红与送转造成的向下缺口。
-        val beforeSplit = (basePrice * (1.0 + wave * volatility) - cumulativeDividend(time))
+        val beforeSplit = (basePrice * (1.0 + wave * volatility + event) -
+            cumulativeDividend(time))
             .coerceAtLeast(basePrice * 0.15)
         return (beforeSplit / splitFactorAt(beijingDayIndex(time)))
             .coerceAtLeast(tickSize)
@@ -2245,7 +2249,12 @@ internal data class CbPutResult(
 /** 市场快讯的情绪色彩，只影响显示颜色，不改变行情。 */
 internal enum class NewsTone { POSITIVE, NEGATIVE, NEUTRAL }
 
-/** 一条信息性市场快讯；由当前时间与账户状态确定性生成，不改变价格。 */
+/**
+ * 一条市场快讯；由当前时间与账户状态确定性生成。
+ *
+ * 「今日事件」条目描述的是行情本身，会实际影响对应品种的价格；
+ * 其余条目只作说明，不改变价格。
+ */
 internal data class MarketNews(
     val id: String,
     val title: String,
@@ -3758,10 +3767,11 @@ internal data class StockState(
     }
 
     /**
-     * 生成信息性市场快讯：转债公告、持仓异动、转债估值、市场概览与持仓提醒。
+     * 生成市场快讯：今日事件、转债公告、持仓异动、转债估值、市场概览与持仓提醒。
      *
-     * 快讯只读取当前确定性行情与账户状态，不会反过来改变价格，也不接入
-     * 真实资讯；相同时间与账户状态下生成的内容完全一致。
+     * 今日事件快讯来自行情本身，会实际影响对应品种的价格；其余条目只读取
+     * 当前确定性行情与账户状态生成说明，不接入真实资讯。相同时间与账户状态
+     * 下生成的内容完全一致。
      */
     fun marketNews(now: Long): List<MarketNews> {
         val items = ArrayList<MarketNews>()
@@ -3804,6 +3814,12 @@ internal data class StockState(
                 val asset = StockAsset.fromId(holding.assetId) ?: return@mapNotNull null
                 val change = asset.changePercent(now)
                 if (Math.abs(change) < 0.03) return@mapNotNull null
+                // 事件方向与当日涨跌相反时不再单列「盘中走强 / 走弱」，避免与
+                // 事件快讯互相矛盾；事件本身已经解释了当天的消息面。
+                val event = asset.currentEvent(now)
+                if (event != null && (event.direction > 0) != (change > 0)) {
+                    return@mapNotNull null
+                }
                 Triple(asset, change, holding)
             }
             .sortedByDescending { Math.abs(it.second) }
@@ -3837,6 +3853,20 @@ internal data class StockState(
                 },
             )
         }
+        StockAsset.entries
+            .mapNotNull { asset -> asset.currentEvent(now)?.let { asset to it } }
+            .sortedByDescending { (asset, event) -> event.strength * asset.volatility }
+            .take(3)
+            .forEach { (asset, event) ->
+                val impact = asset.eventPriceImpact(now)
+                items += MarketNews(
+                    id = "event_${asset.id}_${event.marketDay}",
+                    title = "${asset.displayName} · ${event.title}",
+                    body = "${event.body}该事件会实际影响今日价格，" +
+                        "当前约 ${formatPercent(impact * 100)}。",
+                    tone = if (event.isPositive) NewsTone.POSITIVE else NewsTone.NEGATIVE,
+                )
+            }
         val changes = StockAsset.entries.map { it to it.changePercent(now) }
         if (changes.isNotEmpty()) {
             val average = changes.sumOf { it.second } / changes.size
@@ -4311,6 +4341,16 @@ internal const val DAY_MILLIS = 86_400_000L
 /** 综合指数涨跌幅绝对值小于 0.005% 时按平局处理，与界面两位小数保持一致。 */
 internal const val BET_FLAT_THRESHOLD_PERCENT = 0.005
 
+/** 市场事件按北京时间早上 6 点切日，避开 A 股与美股各自收盘的时段。 */
+private const val EVENT_DAY_CUT_MILLIS = 6 * 3_600_000L
+
+/** 单个品种在某个市场日出现事件的概率。 */
+private const val EVENT_CHANCE = 0.45
+
+/** 事件力度范围：相对品种自身波动率的倍数。 */
+private const val EVENT_MIN_STRENGTH = 0.35
+private const val EVENT_MAX_STRENGTH = 0.9
+
 internal const val MINUTE_MILLIS = 60_000L
 
 /** 五档盘口快照的刷新周期；同一份快照只能被同一笔委托吃一次。 */
@@ -4510,6 +4550,9 @@ internal fun formatPercent(percent: Double): String =
     String.format(Locale.US, "%+.2f%%", percent)
 
 /** 不带符号的百分比，用于振幅等只有大小的指标。 */
+internal fun formatUnsignedPercent(percent: Double): String =
+    String.format(Locale.US, "%.2f%%", percent)
+
 /**
  * 全部模拟品种的等权平均涨跌幅，也就是行情页「模拟综合指数」的口径。
  *
@@ -4518,8 +4561,108 @@ internal fun formatPercent(percent: Double): String =
 internal fun simulatedIndexChangePercent(now: Long): Double =
     StockAsset.entries.map { it.changePercent(now) }.average()
 
-internal fun formatUnsignedPercent(percent: Double): String =
-    String.format(Locale.US, "%.2f%%", percent)
+/**
+ * 一条只影响单个品种、持续一个市场日的模拟事件。
+ *
+ * 事件由「品种 id + 市场日」确定性生成：同一天永远得到同一条事件，
+ * 离线重开也不会变。[direction] 为 +1 / -1，[strength] 是相对品种波动率
+ * 的力度，实际价格偏移约为 strength × volatility。
+ */
+internal data class MarketEvent(
+    val assetId: String,
+    val marketDay: Long,
+    val direction: Int,
+    val strength: Double,
+    val title: String,
+    val body: String,
+) {
+    val isPositive: Boolean get() = direction > 0
+}
+
+/** 事件按北京时间早上 6 点切日，美股跨午夜仍归同一个市场日。 */
+internal fun marketDayIndexOf(timeMillis: Long): Long =
+    beijingDayIndex(timeMillis - EVENT_DAY_CUT_MILLIS)
+
+/** 当前市场日的事件；当天没有事件时返回 null。 */
+internal fun StockAsset.currentEvent(now: Long): MarketEvent? =
+    eventForDay(marketDayIndexOf(now))
+
+/** 指定市场日的确定性事件，约 45% 的日子有事件；期权与逆回购不参与。 */
+internal fun StockAsset.eventForDay(marketDay: Long): MarketEvent? {
+    if (isRepo || isOption) return null
+    val seed = id.hashCode()
+    val roll = (noise(seed + 52_001, marketDay) + 1.0) / 2.0
+    if (roll >= EVENT_CHANCE) return null
+    val direction = if (noise(seed + 52_009, marketDay) >= 0.0) 1 else -1
+    val strength = EVENT_MIN_STRENGTH +
+        (noise(seed + 52_013, marketDay) + 1.0) / 2.0 *
+        (EVENT_MAX_STRENGTH - EVENT_MIN_STRENGTH)
+    val copy = eventCopy(direction)
+    return MarketEvent(
+        assetId = id,
+        marketDay = marketDay,
+        direction = direction,
+        strength = strength,
+        title = copy.first,
+        body = copy.second,
+    )
+}
+
+/**
+ * 事件对价格的相对偏移（已乘上品种波动率）。
+ *
+ * 权重用 sin(π × 市场日进度)：早上 6 点两端都归零，因此跨市场日连续；
+ * 白天逐步加强，接近收盘时仍有九成左右的力度，看起来像一条持续发酵的
+ * 消息，而不是开盘一次性跳空。
+ */
+internal fun StockAsset.eventPriceImpact(timeMillis: Long): Double {
+    val event = currentEvent(timeMillis) ?: return 0.0
+    val day = marketDayIndexOf(timeMillis)
+    val start = day * DAY_MILLIS - BEIJING_OFFSET_MILLIS + EVENT_DAY_CUT_MILLIS
+    val progress = ((timeMillis - start).toDouble() / DAY_MILLIS).coerceIn(0.0, 1.0)
+    val weight = sin(PI * progress)
+    return event.direction * event.strength * volatility * weight
+}
+
+/** 按品种类别和方向给出事件标题与一句说明。 */
+private fun StockAsset.eventCopy(direction: Int): Pair<String, String> =
+    if (direction > 0) {
+        when (category) {
+            AssetCategory.STOCK -> "业绩超预期" to
+                "公司发布业绩预告，订单与毛利率均好于市场预期，资金关注度上升。"
+            AssetCategory.FUND -> "资金净流入" to
+                "跟踪标的获得增量资金申购，成分股盘面同步走强。"
+            AssetCategory.BOND -> "转股价下修" to
+                "公司公告拟下修转股价，转股价值与转债价格同步抬升。"
+            AssetCategory.FUTURES -> "库存意外下降" to
+                "最新库存数据低于预期，供应偏紧推动近月合约走强。"
+            AssetCategory.METAL -> "避险需求升温" to
+                "避险资金流入贵金属，金价获得支撑。"
+            AssetCategory.REIT -> "出租率回升" to
+                "底层资产出租率与租金收缴率环比改善，分红预期上修。"
+            AssetCategory.FOREX -> "美元指数走弱" to
+                "美元指数回落，非美货币获得被动升值动力。"
+            else -> "利好消息" to "模拟市场出现利好消息，买盘明显增加。"
+        }
+    } else {
+        when (category) {
+            AssetCategory.STOCK -> "大股东减持" to
+                "重要股东公告减持计划，短期抛压增加，盘面承压。"
+            AssetCategory.FUND -> "资金净流出" to
+                "跟踪标的遭遇净赎回，成分股盘面同步走弱。"
+            AssetCategory.BOND -> "信用评级下调" to
+                "评级机构下调主体评级展望，转债估值承压。"
+            AssetCategory.FUTURES -> "库存超预期累积" to
+                "最新库存数据高于预期，供应宽松压制近月合约。"
+            AssetCategory.METAL -> "美元走强压制" to
+                "美元与实际利率上行，贵金属价格承压回落。"
+            AssetCategory.REIT -> "租金收缴承压" to
+                "底层资产出租率下滑，市场下调分红预期。"
+            AssetCategory.FOREX -> "央行鹰派表态" to
+                "央行释放鹰派信号，本币短线承压。"
+            else -> "利空消息" to "模拟市场出现利空消息，卖盘明显增加。"
+        }
+    }
 
 /** 带正负号的金币数，例如 +18 / -7。 */
 internal fun formatSignedCoins(coins: Int): String =
