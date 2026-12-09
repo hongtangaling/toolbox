@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.MonetizationOn
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.ShoppingBasket
+import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.Yard
@@ -379,6 +380,7 @@ object FarmTool : Tool {
                         }
                     },
                     onReset = { showResetDialog = true },
+                    onOpenStock = { navigator.openTool("stock") },
                 )
             }
 
@@ -432,6 +434,7 @@ private fun FarmContent(
     onExpand: () -> Unit,
     onTriggerEvent: () -> Unit,
     onReset: () -> Unit,
+    onOpenStock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -467,6 +470,22 @@ private fun FarmContent(
             onHarvestAll = onHarvestAll,
         )
         ExpansionPanel(state = state, onExpand = onExpand)
+        OutlinedButton(
+            onClick = onOpenStock,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = 10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ShowChart,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "去模拟股市，用农场金币练手",
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
         Text(
             text = "作物按真实时间生长，离开页面后仍在继续。" +
                 "点击地块操作：空地播种，生长中浇水，成熟（金色边框）后收获。" +

@@ -9,6 +9,7 @@ import com.al.jmsearcher.tools.device.remote.RemoteControlTool
 import com.al.jmsearcher.tools.device.sensors.SensorDashboardTool
 import com.al.jmsearcher.tools.entertainment.farm.FarmTool
 import com.al.jmsearcher.tools.entertainment.fireworks.FireworksTool
+import com.al.jmsearcher.tools.entertainment.stock.StockTool
 import com.al.jmsearcher.tools.entertainment.tarot.TarotTool
 import com.al.jmsearcher.tools.image.ImageCompressorTool
 import com.al.jmsearcher.tools.image.exif.ExifTool
@@ -65,6 +66,7 @@ object ToolRegistry {
         TarotTool,
         FireworksTool,
         FarmTool,
+        StockTool,
         // 其他
         QrWorkshopTool,
         ImageCompressorTool,
