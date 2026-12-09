@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -27,10 +29,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Newspaper
@@ -87,6 +91,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.al.jmsearcher.core.tool.Tool
 import com.al.jmsearcher.core.tool.ToolCategory
 import com.al.jmsearcher.core.tool.ToolMetadata
@@ -151,6 +157,7 @@ object StockTool : Tool {
         var selectedId by remember { mutableStateOf(StockAsset.ETF_300.id) }
         var category by remember { mutableStateOf<AssetCategory?>(null) }
         var showInfo by remember { mutableStateOf(false) }
+        var showGuide by remember { mutableStateOf(false) }
         var toastText by remember { mutableStateOf("") }
         var toastKind by remember { mutableStateOf(ToastKind.INFO) }
         var toastVisible by remember { mutableStateOf(false) }
@@ -876,6 +883,7 @@ object StockTool : Tool {
                         showWatchOnly = false
                     },
                     onToggleInfo = { showInfo = true },
+                    onShowGuide = { showGuide = true },
                     onOpenFarm = { navigator.openTool("farm") },
                     watchOnly = showWatchOnly,
                     sort = marketSort,
@@ -1290,12 +1298,26 @@ object StockTool : Tool {
                         )
                     }
                 },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            showInfo = false
+                            showGuide = true
+                        },
+                    ) {
+                        Text("看新手说明书")
+                    }
+                },
                 confirmButton = {
                     TextButton(onClick = { showInfo = false }) {
                         Text("知道了")
                     }
                 },
             )
+        }
+
+        if (showGuide) {
+            StockGuideDialog(onDismiss = { showGuide = false })
         }
 
         if (showReport) {
@@ -1616,6 +1638,7 @@ private fun StockContent(
     onSelectSort: (MarketSort) -> Unit,
     onToggleWatch: (StockAsset) -> Unit,
     onToggleInfo: () -> Unit,
+    onShowGuide: () -> Unit,
     onOpenFarm: () -> Unit,
     onShowReport: () -> Unit,
     onRequestReset: () -> Unit,
@@ -1708,6 +1731,7 @@ private fun StockContent(
                     state = state,
                     now = now,
                     onToggleInfo = onToggleInfo,
+                    onShowGuide = onShowGuide,
                 )
             }
         }
@@ -1901,6 +1925,7 @@ private fun NewsPage(
     state: StockState,
     now: Long,
     onToggleInfo: () -> Unit,
+    onShowGuide: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -1910,6 +1935,43 @@ private fun NewsPage(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         MarketNewsCard(news = state.marketNews(now), showAll = true)
+        Surface(
+            onClick = onShowGuide,
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "新手说明书",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "没炒过股？从第一笔交易到名词解释，五分钟入门",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
         Surface(
             onClick = onToggleInfo,
             shape = RoundedCornerShape(16.dp),
@@ -1952,6 +2014,311 @@ private fun NewsPage(
                 "可用资金与农场金币是同一笔钱，交易结果会同步写回农场存档。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 全屏新手说明书：从第一笔交易讲到名词与风险。 */
+@Composable
+private fun StockGuideDialog(onDismiss: () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "新手说明书",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "没炒过股也能看懂 · 纯模拟练习",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, contentDescription = "关闭说明书")
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    GuideNotice()
+
+                    GuideSection("① 五分钟完成第一笔交易") {
+                        GuideStep(1, "金币不够一手就先回「迷你农场」种几轮；然后在「行情」页点一个熟悉的品种，比如「沪深300ETF」。")
+                        GuideStep(2, "详情页先看现价和分时图，再点「买 1 手」；ETF 一手是 100 份。")
+                        GuideStep(3, "确认框会算出成交金额和佣金，核对后点确认即可成交。")
+                        GuideStep(4, "切到「持仓」页，能看到数量、成本价和浮动盈亏。")
+                        GuideStep(5, "想卖出点「全卖」或输入数量；A 股和股票 ETF 当天买的要等下一个交易日才能卖，这就是 T+1。")
+                        GuideStep(6, "赚亏都是农场金币，亏完也不会欠钱，回农场种菜就能再来。")
+                    }
+
+                    GuideSection("② 四个页面分别看什么") {
+                        GuideTerm("行情", "账户概览、模拟指数、分类筛选和全部品种。点品种进详情，点右侧星标加自选。")
+                        GuideTerm("详情", "当前品种的现价、分时/K 线、五档盘口、持仓，以及买入、卖出、限价、条件单等全部按钮。")
+                        GuideTerm("持仓", "账户卡、当前委托、我的持仓、融券空单、成交记录；绩效报告和清空重开也在这里。")
+                        GuideTerm("资讯", "全部市场快讯、这份新手说明书、模拟盘规则与免责声明。")
+                    }
+
+                    GuideSection("③ 六条必须知道的规则") {
+                        GuideBullet("整手：A 股、ETF、REITs 100 份起，科创板 200 股起，可转债 10 张起，美股 1 股，期货与外汇 1 手起；卖出可以零股。")
+                        GuideBullet("T+1：A 股、B 股、股票 ETF、REITs 当天买、下一个交易日才能卖；跨境 ETF、可转债、黄金 ETF、港美股、期货、外汇、期权当天可以买卖。")
+                        GuideBullet("涨跌停：A 股、ETF、黄金 ETF、REITs 为 ±10%，科创板与可转债为 ±20%；涨停时买不到，跌停时卖不掉。")
+                        GuideBullet("交易时段：A 股 9:30–11:30、13:00–15:00；港股 9:30–12:00、13:00–16:00；美股按北京时间 21:30–次日 4:00；休市时价格停在最近收盘价。")
+                        GuideBullet("费用：佣金 0.1%、每笔最低 1 金币；卖出 A 股/B 股再收 0.05% 印花税；现金分红按持股时间扣 20% / 10% / 0% 红利税。")
+                        GuideBullet("委托：限价单与条件单当日有效，收盘仍未成交会自动撤销，冻结的资金或持仓随之退回。")
+                    }
+
+                    GuideSection("④ 名词小词典") {
+                        GuideSubheading("看行情")
+                        GuideTerm("现价", "最近一笔成交价，行情列表里的主要价格。")
+                        GuideTerm("昨收", "上一个交易日的收盘价，涨跌幅以它为基准。")
+                        GuideTerm("今开 / 最高 / 最低", "今天第一笔成交价 / 今日最高成交价 / 今日最低成交价。")
+                        GuideTerm("涨跌幅", "（现价 − 昨收）÷ 昨收，红色为涨、绿色为跌。")
+                        GuideTerm("分时图", "当天价格随时间变化的折线，虚线是昨收。")
+                        GuideTerm("日K / 周K", "一根柱子代表一天或一周的开盘、最高、最低、收盘价。")
+                        GuideTerm("MA5 / MA10", "最近 5 根或 10 根 K 线收盘价的平均线，用来看趋势。")
+                        GuideTerm("五档盘口", "买一到买五、卖一到卖五的报价和挂单数量。")
+                        GuideTerm("买一 / 卖一", "当前最高的买价和最低的卖价，两者之差叫价差。")
+                        GuideTerm("成交量", "一段时间内成交的份数或手数。")
+
+                        GuideSubheading("下委托")
+                        GuideTerm("市价单", "不指定价格，按当前盘口立刻成交，买多了会有滑点。")
+                        GuideTerm("限价单", "指定最高买价或最低卖价，行情触及委托价才成交。")
+                        GuideTerm("条件单", "先设触发价，行情到了才自动变成市价单，常用于止损、止盈。")
+                        GuideTerm("冻结", "挂单时先扣住的资金或持仓，成交或撤单后结算、退回。")
+                        GuideTerm("撤单", "取消尚未成交的委托。")
+                        GuideTerm("部分成交", "挂单数量大于盘口能吃的量，只成交了一部分。")
+                        GuideTerm("滑点", "预期成交价与实际成交价之间的差。")
+
+                        GuideSubheading("看账户")
+                        GuideTerm("可用资金", "现在能拿来买入的金币，不含已冻结部分。")
+                        GuideTerm("持仓市值", "全部持仓按现价折算的总价值。")
+                        GuideTerm("总资产", "可用资金 + 冻结资金 + 持仓市值 + 融券保证金与浮盈 − 融资负债。")
+                        GuideTerm("成本价", "买入的加权平均价，含佣金；加仓、分红送转后会变化。")
+                        GuideTerm("浮动盈亏", "持仓还没卖出时的账面盈亏。")
+                        GuideTerm("已实现盈亏", "卖出后真正落袋的盈亏。")
+                        GuideTerm("今日盈亏", "今天总资产相对昨天收盘的变化。")
+
+                        GuideSubheading("杠杆与衍生品")
+                        GuideTerm("融资", "向模拟券商借钱买股票，放大盈亏，并按日付利息。")
+                        GuideTerm("融券", "借股票先卖出，等价格跌了再买回来还券，赚下跌的钱。")
+                        GuideTerm("保证金", "开杠杆仓位先押上的钱，亏损最多亏掉这部分。")
+                        GuideTerm("维持担保比例", "担保物 ÷ 负债；低于 150% 会被提示追保，低于 130% 会被强制平仓。")
+                        GuideTerm("做多 / 做空", "赌价格上涨 / 赌价格下跌。")
+                        GuideTerm("杠杆", "用较少的保证金控制更大的仓位，盈亏同倍放大。")
+                        GuideTerm("每日无负债结算", "期货每天收盘按结算价结一次盈亏，保证金多退少补。")
+                        GuideTerm("换月", "本月合约到期前平仓，把仓位换到下个月合约。")
+                        GuideTerm("期权", "花权利金买入「到期按约定价格买卖」的权利，可能归零。")
+                        GuideTerm("认购 / 认沽", "看涨期权 / 看跌期权。")
+                        GuideTerm("行权价 / 到期日", "约定的买卖价格 / 权利失效的日期。")
+                        GuideTerm("逆回购", "把钱按约定利率借出去几天，到期收回本金和利息，风险极低。")
+
+                        GuideSubheading("基金与可转债")
+                        GuideTerm("ETF", "像股票一样在交易所买卖的一篮子资产。")
+                        GuideTerm("QDII", "投资境外市场的基金，本模拟器里为 T+0。")
+                        GuideTerm("REITs", "收租型不动产基金，通常分红较高。")
+                        GuideTerm("可转债", "既是债券，又能按转股价换成对应股票。")
+                        GuideTerm("转股价", "一张 100 元面值的转债能换成股票的价格。")
+                        GuideTerm("转股价值", "100 ÷ 转股价 × 正股现价，衡量转股划不划算。")
+                        GuideTerm("溢价率", "转债现价比转股价值贵多少。")
+                        GuideTerm("强赎 / 回售", "涨得太多公司可强制赎回；跌得太多持有人可卖回公司。")
+
+                        GuideSubheading("公司行为")
+                        GuideTerm("分红", "公司把利润按持仓发现金，除息日股价会相应下调。")
+                        GuideTerm("送转", "每 10 股送若干股，持仓变多，股价和成本同比摊薄。")
+                        GuideTerm("除权除息", "分红送转后，把股价中对应的价值扣除。")
+                        GuideTerm("红利税", "持股 1 个月内 20%、1 年内 10%、超过 1 年免征。")
+                    }
+
+                    GuideSection("⑤ 为什么下单会失败") {
+                        GuideBullet("资金不足：可用资金不够「成交金额 + 佣金」。")
+                        GuideBullet("数量不对：买入必须满足整手规则，卖出不能超过可卖数量。")
+                        GuideBullet("涨停 / 跌停：涨停时没人卖，跌停时没人买。")
+                        GuideBullet("集合竞价 / 临时停牌：只接受挂单，不会立即成交。")
+                        GuideBullet("T+1：当天买的 A 股和股票 ETF，当天不能卖。")
+                        GuideBullet("期权到期：到期后自动行权或作废，不能再交易。")
+                        GuideBullet("融资融券：维持担保比例低于 150% 时不能新增仓位。")
+                    }
+
+                    GuideSection("⑥ 风险从低到高") {
+                        GuideBullet("国债逆回购：几乎无风险，适合先熟悉操作。")
+                        GuideBullet("黄金 ETF、宽基 ETF、REITs：波动相对小，适合入门。")
+                        GuideBullet("A 股、B 股、可转债：中等风险，个股波动可能很大。")
+                        GuideBullet("港股、QDII：中高风险，还受汇率与境外市场影响。")
+                        GuideBullet("期货：3× 杠杆，可能亏光保证金。")
+                        GuideBullet("期权、外汇：风险最高；期权可能直接归零，外汇为 10× 杠杆。")
+                        GuideBullet("融资融券：放大盈亏，维持担保比例低于 130% 会被强制平仓。")
+                    }
+
+                    GuideSection("⑦ 建议的学习顺序") {
+                        GuideStep(1, "国债逆回购：先熟悉「下单、到期、回款」的完整流程。")
+                        GuideStep(2, "黄金 ETF 或宽基 ETF：练习看分时、K 线和费用。")
+                        GuideStep(3, "A 股：理解整手、T+1、涨跌停和分红。")
+                        GuideStep(4, "可转债：理解转股价、转股价值和强赎回售。")
+                        GuideStep(5, "融资融券：用少量仓位感受杠杆与维持担保比例。")
+                        GuideStep(6, "期货、期权、外汇：最后再碰，重点是先学会控制仓位。")
+                    }
+
+                    GuideSection("⑧ 下单前看三件事") {
+                        GuideBullet("价格：市价单先看卖一，限价单确认委托价没填错。")
+                        GuideBullet("数量：先算一手要多少钱，别一次把金币全押上。")
+                        GuideBullet("费用：佣金、印花税、融资利息都会吃掉收益。")
+                        Text(
+                            "模拟盘里犯错最便宜。先用小仓位把规则跑通，再谈赚钱。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    Text(
+                        "本说明书仅用于解释本模拟器的玩法与常见名词，不构成投资建议；" +
+                            "真实证券交易请以交易所规则和持牌机构的信息为准。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideNotice() {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "先记住三件事",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "1. 这是游戏：价格由随机曲线生成，不接真实行情，不涉及真实资金或证券交易。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "2. 钱是农场金币：和迷你农场共用一笔钱，赚了能拿回去开垦，亏了要多种几轮。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "3. 不构成投资建议：模拟盘用来熟悉规则，真实市场风险更高。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GuideSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        content()
+    }
+}
+
+@Composable
+private fun GuideStep(number: Int, text: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Text(
+            text = "$number.",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.width(18.dp),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun GuideBullet(text: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Text(
+            text = "•",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.width(14.dp),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun GuideSubheading(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp),
+    )
+}
+
+@Composable
+private fun GuideTerm(term: String, description: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Text(
+            text = term,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.width(88.dp),
+        )
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
         )
     }
 }
