@@ -40,6 +40,7 @@ internal data class MarketSession(
 
 /** 交易时段状态；休市时价格停在最近一次收盘价。 */
 internal enum class MarketPhase(val label: String) {
+    AUCTION("集合竞价"),
     OPEN("交易中"),
     LUNCH("午间休市"),
     CLOSED("已收盘"),
@@ -57,16 +58,20 @@ internal enum class StockMarket(
     val label: String,
     val scheduleText: String,
     private val sessions: List<MarketSession>,
+    /** 开盘前集合竞价的分钟数；美股与外汇没有集合竞价。 */
+    private val auctionMinutes: Int = 0,
 ) {
     CN(
         label = "A股",
         scheduleText = "周一至周五 09:30–11:30、13:00–15:00",
         sessions = listOf(MarketSession(570, 120), MarketSession(780, 120)),
+        auctionMinutes = 15,
     ),
     HK(
         label = "港股",
         scheduleText = "周一至周五 09:30–12:00、13:00–16:00",
         sessions = listOf(MarketSession(570, 150), MarketSession(780, 180)),
+        auctionMinutes = 30,
     ),
     US(
         label = "美股",
@@ -97,20 +102,35 @@ internal enum class StockMarket(
                 nextOpen = now,
             )
 
+        val today = beijingDayIndex(now)
+        val todaySessions = all.filter { beijingDayIndex(it.start) == today }
+        // 集合竞价：开盘前的一小段窗口只接受挂单、不撮合，价格停在昨收。
+        val todayOpen = todaySessions.firstOrNull()?.start
+        val auctionStart = todayOpen?.minus(auctionMinutes * MINUTE_MILLIS)
+        val auction = current == null && todayOpen != null && auctionStart != null &&
+            now >= auctionStart && now < todayOpen
+
         val latestDay = beijingDayIndex(latest.start)
         val daySessions = all.filter { beijingDayIndex(it.start) == latestDay }
-        val dayStart = daySessions.first().start
-        val dayEnd = daySessions.last().end
+        val dayStart = if (auction && todayOpen != null) {
+            todayOpen
+        } else {
+            daySessions.first().start
+        }
+        val dayEnd = if (auction) todaySessions.last().end else daySessions.last().end
 
         // 昨收是上一个交易日的最后一次收盘（A 股一天有两段交易）。
+        // 集合竞价还没产生今天的行情，昨收就是最近一个交易日的收盘。
         val prev = all.subList(0, latestIndex)
             .lastOrNull { beijingDayIndex(it.start) < latestDay }
-        val prevCloseTime = prev?.end ?: (latest.start - DAY_MILLIS)
+        val prevCloseTime = if (auction) {
+            latest.end
+        } else {
+            prev?.end ?: (latest.start - DAY_MILLIS)
+        }
         val nextOpen = all.firstOrNull { it.start > now }?.start
             ?: (dayEnd + DAY_MILLIS)
 
-        val today = beijingDayIndex(now)
-        val todaySessions = all.filter { beijingDayIndex(it.start) == today }
         val lunch = current == null &&
             todaySessions.size > 1 &&
             todaySessions.any { now >= it.end } &&
@@ -118,12 +138,14 @@ internal enum class StockMarket(
 
         val phase = when {
             current != null -> MarketPhase.OPEN
+            auction -> MarketPhase.AUCTION
             lunch -> MarketPhase.LUNCH
             weekdayOf(today) >= 5 -> MarketPhase.WEEKEND
             isHoliday(today) -> MarketPhase.HOLIDAY
             else -> MarketPhase.CLOSED
         }
         val detail = when (phase) {
+            MarketPhase.AUCTION -> "${formatClock(nextOpen)} 开盘"
             MarketPhase.OPEN -> "距收盘 ${formatCountdown(dayEnd - now)}"
             MarketPhase.LUNCH -> "${formatClock(nextOpen)} 恢复交易"
             MarketPhase.CLOSED, MarketPhase.WEEKEND, MarketPhase.HOLIDAY ->
@@ -335,6 +357,8 @@ internal data class MarketState(
     val nextOpen: Long,
 ) {
     val isOpen: Boolean get() = phase == MarketPhase.OPEN
+
+    val isAuction: Boolean get() = phase == MarketPhase.AUCTION
 }
 
 /** 一个交易日的关键报价。 */
@@ -412,6 +436,20 @@ internal data class MarketQuote(
             0.0
         }
 }
+
+/**
+ * 一笔逐笔成交。
+ *
+ * [isBuy] 为 true 表示主动买（外盘），false 表示主动卖（内盘）；
+ * [mine] 用于在成交明细里标出用户自己的成交。
+ */
+internal data class TradeTick(
+    val timeMillis: Long,
+    val price: Double,
+    val quantity: Int,
+    val isBuy: Boolean,
+    val mine: Boolean = false,
+)
 
 /**
  * 模拟盘品种。
@@ -992,6 +1030,57 @@ internal enum class StockAsset(
             quantity = filled,
             referencePrice = reference,
         )
+    }
+
+    /**
+     * 最近 [count] 笔逐笔成交，按时间从新到旧排列。
+     *
+     * 每分钟生成一笔：价格取该分钟的现价，数量随品种与噪声变化，
+     * 方向按相邻两分钟的价格比较（上涨算主动买），同一时刻结果恒定。
+     * 休市时停在最近收盘前的最后几分钟；逆回购没有逐笔成交。
+     */
+    fun recentTicks(now: Long, count: Int = 12): List<TradeTick> {
+        if (isRepo || count <= 0) return emptyList()
+        val state = exchange.statusAt(now)
+        val end = state.effectiveTime
+        val windowStart = end - (count - 1) * MINUTE_MILLIS
+        // 集合竞价时 dayStart 指向还没开盘的今天，此时回看上一交易日的收盘前。
+        val start = if (state.dayStart > 0L && state.dayStart <= end) {
+            maxOf(state.dayStart, windowStart)
+        } else {
+            windowStart
+        }
+        if (end < start) return emptyList()
+        val seed = id.hashCode()
+        val baseLot = when {
+            contractSize >= 100 -> 6
+            contractSize > 1 -> 3
+            leverage > 1 -> 9
+            category == AssetCategory.BOND -> 40
+            basePrice < 2.0 -> 900
+            basePrice < 8.0 -> 450
+            basePrice < 30.0 -> 200
+            else -> 105
+        }
+        val ticks = ArrayList<TradeTick>(count)
+        var time = end
+        while (time >= start) {
+            val price = priceAt(time)
+            val previous = priceAt(time - MINUTE_MILLIS)
+            val slot = time / MINUTE_MILLIS
+            val random = (noise(seed + 401, slot) + 1.0) / 2.0
+            val quantity = (baseLot * (0.4 + random * 1.2))
+                .roundToInt()
+                .coerceAtLeast(1)
+            val isBuy = when {
+                price > previous -> true
+                price < previous -> false
+                else -> noise(seed + 733, slot) >= 0.0
+            }
+            ticks += TradeTick(time, price, quantity, isBuy)
+            time -= MINUTE_MILLIS
+        }
+        return ticks
     }
 
     /** 上一交易日收盘价（已按最小报价单位取整）。 */

@@ -911,6 +911,92 @@ class StockModelsTest {
         )
     }
 
+    @Test
+    fun `集合竞价在开盘前冻结价格并等待开盘`() {
+        val cn = StockMarket.CN
+        val auction = cn.statusAt(TEST_NOW - 40 * MINUTE) // 09:20
+        assertEquals(MarketPhase.AUCTION, auction.phase)
+        assertEquals("09:30 开盘", auction.detail)
+        assertEquals(TEST_NOW - 30 * MINUTE, auction.dayStart)
+
+        // 09:10 还没进入竞价窗口，行情同样停在昨收。
+        val beforeAuction = cn.statusAt(TEST_NOW - 50 * MINUTE)
+        assertEquals(MarketPhase.CLOSED, beforeAuction.phase)
+        assertEquals(beforeAuction.effectiveTime, auction.effectiveTime)
+        assertEquals(
+            asset.priceAt(beforeAuction.effectiveTime),
+            asset.priceAt(TEST_NOW - 40 * MINUTE),
+            0.0,
+        )
+
+        // 港股开盘更早，09:20 已在集合竞价；美股这个时点没有竞价。
+        assertEquals(
+            MarketPhase.AUCTION,
+            StockMarket.HK.statusAt(TEST_NOW - 40 * MINUTE).phase,
+        )
+        assertNotEquals(
+            MarketPhase.AUCTION,
+            StockMarket.US.statusAt(TEST_NOW - 40 * MINUTE).phase,
+        )
+
+        assertEquals(MarketPhase.OPEN, cn.statusAt(TEST_NOW).phase)
+    }
+
+    @Test
+    fun `集合竞价期间限价委托等到开盘才成交`() {
+        val auctionTime = TEST_NOW - 40 * MINUTE
+        val pending = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = 1,
+                    limitPrice = asset.priceAt(TEST_NOW) * 1.05,
+                    placedAt = auctionTime,
+                    validUntil = StockMarket.CN.orderValidUntil(auctionTime),
+                ),
+            ),
+        )
+        val duringAuction = pending.matchOrders(auctionTime)
+        assertTrue(duringAuction.fills.isEmpty())
+        assertEquals(1, duringAuction.state.orders.size)
+
+        val afterOpen = pending.matchOrders(TEST_NOW + MINUTE)
+        assertEquals(1, afterOpen.fills.size)
+        assertTrue(afterOpen.state.orders.isEmpty())
+    }
+
+    @Test
+    fun `逐笔成交按时间倒序且方向跟随价格`() {
+        val ticks = asset.recentTicks(TEST_NOW, count = 10)
+        assertEquals(10, ticks.size)
+        assertTrue(ticks.all { it.quantity > 0 && it.price > 0.0 })
+        assertEquals(ticks.sortedByDescending { it.timeMillis }, ticks)
+        ticks.zipWithNext { newer, older ->
+            assertEquals(MINUTE, newer.timeMillis - older.timeMillis)
+        }
+        // 最新一笔出现在最前，之后每分钟一笔。
+        assertEquals(asset.priceAt(TEST_NOW), ticks.first().price, 0.0)
+        ticks.forEach { tick ->
+            val previous = asset.priceAt(tick.timeMillis - MINUTE)
+            when {
+                tick.price > previous -> assertTrue(tick.isBuy)
+                tick.price < previous -> assertFalse(tick.isBuy)
+            }
+        }
+        // 逆回购按固定价成交，没有逐笔明细。
+        assertTrue(StockAsset.REPO_GC001.recentTicks(TEST_NOW).isEmpty())
+    }
+
+    @Test
+    fun `休市后逐笔成交停在收盘前`() {
+        val closed = TEST_NOW + 5 * HOUR
+        val ticks = asset.recentTicks(closed, count = 5)
+        assertEquals(5, ticks.size)
+        val close = StockMarket.CN.statusAt(closed).effectiveTime
+        assertEquals(close, ticks.first().timeMillis)
+        assertEquals(asset.priceAt(closed), ticks.first().price, 0.0)
+    }
+
     private fun order(
         isBuy: Boolean,
         quantity: Int,

@@ -446,6 +446,10 @@ object StockTool : Tool {
                             0
                         }
                         when {
+                            selectedAsset.marketState(now).isAuction -> showToast(
+                                "集合竞价中，开盘后才能市价成交，可先挂限价单",
+                                ToastKind.WARNING,
+                            )
                             selectedAsset.optionExpired(now) -> showToast(
                                 "本月期权已到期，下个月 1 日起可交易新合约",
                                 ToastKind.WARNING,
@@ -482,6 +486,10 @@ object StockTool : Tool {
                             now = now,
                         )
                         when {
+                            selectedAsset.marketState(now).isAuction -> showToast(
+                                "集合竞价中，开盘后才能市价卖出，可先挂限价单",
+                                ToastKind.WARNING,
+                            )
                             selectedAsset.optionExpired(now) -> showToast(
                                 "本月期权已到期，持仓会按内在价值自动结算",
                                 ToastKind.WARNING,
@@ -530,7 +538,9 @@ object StockTool : Tool {
                     onRequestMarginBuy = {
                         val price = selectedAsset.orderBook(now)?.bestAsk
                             ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
-                        if (!selectedAsset.marginEligible) {
+                        if (selectedAsset.marketState(now).isAuction) {
+                            showToast("集合竞价中，开盘后才能融资买入", ToastKind.WARNING)
+                        } else if (!selectedAsset.marginEligible) {
                             showToast("该品种不是融资融券标的", ToastKind.WARNING)
                         } else if (selectedAsset.maxBuyQuantity(currentCoins * 2, price) <= 0) {
                             showToast("可用资金不足以融资买入", ToastKind.WARNING)
@@ -541,7 +551,9 @@ object StockTool : Tool {
                     onRequestShortSell = {
                         val price = selectedAsset.orderBook(now)?.bestBid
                             ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
-                        if (!selectedAsset.shortEligible) {
+                        if (selectedAsset.marketState(now).isAuction) {
+                            showToast("集合竞价中，开盘后才能融券卖出", ToastKind.WARNING)
+                        } else if (!selectedAsset.shortEligible) {
                             showToast("该品种暂不支持融券卖出", ToastKind.WARNING)
                         } else if (selectedAsset.maxShortQuantity(currentCoins, price) <= 0) {
                             showToast("可用资金不足以冻结融券保证金", ToastKind.WARNING)
@@ -550,7 +562,9 @@ object StockTool : Tool {
                         }
                     },
                     onRequestCoverShort = { asset ->
-                        if (currentState.shortQuantity(asset) <= 0) {
+                        if (asset.marketState(now).isAuction) {
+                            showToast("集合竞价中，开盘后才能买券还券", ToastKind.WARNING)
+                        } else if (currentState.shortQuantity(asset) <= 0) {
                             showToast("当前没有该品种的融券负债", ToastKind.WARNING)
                         } else {
                             marginTarget = MarginTarget(asset, MarginAction.COVER)
@@ -611,10 +625,17 @@ object StockTool : Tool {
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
+                            "集合竞价：A 股开盘前 09:15–09:30、港股 09:00–09:30 " +
+                                "进入集合竞价，价格冻结在昨收，只接受挂单、不撮合；" +
+                                "开盘后限价单按盘口撮合，市价单要等开盘后才能成交。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
                             "盘口与成交：每个品种都有五档买卖盘，卖一/买一之间有一个" +
                                 "最小价差。市价单从对手盘第一档开始逐档吃单，按成交量加权" +
                                 "均价成交，买多了会有滑点；盘口深度不足时只能部分成交。" +
-                                "点击盘口价格可以直接带着该价格去挂限价单。",
+                                "点击盘口价格可以直接带着该价格去挂限价单；「成交明细」" +
+                                "按分钟列出逐笔成交，自己的成交会标上「我」。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -907,6 +928,7 @@ private fun StockContent(
             now = now,
             holding = state.holding(selectedAsset),
             short = state.shortPosition(selectedAsset),
+            history = state.history,
             coins = coins,
             frozenSell = state.frozenSellQuantity(selectedAsset.id),
             onRequestBuy = onRequestBuy,
@@ -1202,6 +1224,7 @@ private fun AssetDetailCard(
     now: Long,
     holding: StockHolding?,
     short: ShortPosition?,
+    history: List<StockTrade>,
     coins: Int,
     frozenSell: Int,
     onRequestBuy: (Int) -> Unit,
@@ -1240,7 +1263,7 @@ private fun AssetDetailCard(
     val compactPadding = PaddingValues(horizontal = 4.dp)
     val phaseColor = when (marketState.phase) {
         MarketPhase.OPEN -> DOWN_COLOR
-        MarketPhase.LUNCH -> GOLD_COLOR
+        MarketPhase.AUCTION, MarketPhase.LUNCH -> GOLD_COLOR
         MarketPhase.CLOSED, MarketPhase.WEEKEND, MarketPhase.HOLIDAY ->
             MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -1376,8 +1399,14 @@ private fun AssetDetailCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (!marketState.isOpen) {
-                    Text(
+                when {
+                    marketState.isAuction -> Text(
+                        text = "集合竞价中，${formatClock(marketState.dayStart)} 开盘后按盘口撮合，" +
+                            "期间可以先挂限价单",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GOLD_COLOR.copy(alpha = 0.9f),
+                    )
+                    !marketState.isOpen -> Text(
                         text = "休市期间按最近收盘价模拟成交（盘后）",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
@@ -1417,6 +1446,7 @@ private fun AssetDetailCard(
             OrderBookPanel(
                 asset = asset,
                 now = now,
+                history = history,
                 onPickAsk = { onRequestLimitBuy(it) },
                 onPickBid = { onRequestLimitSell(it) },
             )
@@ -1635,28 +1665,43 @@ private fun AssetDetailCard(
 }
 
 /**
- * 五档买卖盘。卖盘从上到下由远及近，买盘由近及远；点击任意价位
- * 会打开限价委托对话框并预填该价格。
+ * 五档买卖盘与成交明细，两者用顶部标签切换。
+ *
+ * 卖盘从上到下由远及近，买盘由近及远；点击盘口任意价位会打开
+ * 限价委托对话框并预填该价格。成交明细按时间从新到旧，用户自己的
+ * 成交会高亮并标上「我」。
  */
 @Composable
 private fun OrderBookPanel(
     asset: StockAsset,
     now: Long,
+    history: List<StockTrade>,
     onPickAsk: (Double) -> Unit,
     onPickBid: (Double) -> Unit,
 ) {
+    var showTicks by remember(asset.id) { mutableStateOf(false) }
     val book = asset.orderBook(now)
     val price = asset.priceAt(now)
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
+            DepthTab(
                 text = "五档盘口",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
+                selected = !showTicks,
+                onClick = { showTicks = false },
+            )
+            Spacer(Modifier.width(14.dp))
+            DepthTab(
+                text = "成交明细",
+                selected = showTicks,
+                onClick = { showTicks = true },
             )
             Spacer(Modifier.weight(1f))
             Text(
-                text = if (book == null) "固定价成交" else "点击价格挂限价单",
+                text = when {
+                    showTicks -> "最新在上"
+                    book == null -> "固定价成交"
+                    else -> "点击价格挂限价单"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1669,42 +1714,133 @@ private fun OrderBookPanel(
             )
             return@Column
         }
-        book.asks.asReversed().forEach { level ->
-            OrderBookRow(
-                asset = asset,
-                level = level,
-                isAsk = true,
-                onClick = { onPickAsk(level.price) },
+        if (showTicks) {
+            TickTape(asset = asset, now = now, history = history)
+        } else {
+            book.asks.asReversed().forEach { level ->
+                OrderBookRow(
+                    asset = asset,
+                    level = level,
+                    isAsk = true,
+                    onClick = { onPickAsk(level.price) },
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = asset.priceText(price),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = changeColor(asset.changePercent(now)),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "现价 · 价差 ${asset.priceText(book.bestAsk - book.bestBid)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "买盘 ${formatCoins(book.bidDepth)} · 卖盘 ${formatCoins(book.askDepth)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            book.bids.forEach { level ->
+                OrderBookRow(
+                    asset = asset,
+                    level = level,
+                    isAsk = false,
+                    onClick = { onPickBid(level.price) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DepthTab(text: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 2.dp),
+    )
+}
+
+/** 逐笔成交明细：模拟的每分钟成交，加上用户自己的成交记录。 */
+@Composable
+private fun TickTape(asset: StockAsset, now: Long, history: List<StockTrade>) {
+    val market = asset.recentTicks(now, count = 12)
+    val cutoff = (market.firstOrNull()?.timeMillis ?: now) - 30 * 60_000L
+    val mine = history
+        .filter { it.assetId == asset.id && it.timeMillis >= cutoff }
+        .map { trade ->
+            TradeTick(
+                timeMillis = trade.timeMillis,
+                price = trade.price,
+                quantity = trade.quantity,
+                isBuy = trade.isBuy,
+                mine = true,
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = asset.priceText(price),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = changeColor(asset.changePercent(now)),
-            )
+    val ticks = (market + mine)
+        .sortedByDescending { it.timeMillis }
+        .take(12)
+    if (ticks.isEmpty()) {
+        Text(
+            text = "暂时没有成交，等待开盘后的第一笔。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    ticks.forEach { tick -> TickRow(asset, tick) }
+}
+
+@Composable
+private fun TickRow(asset: StockAsset, tick: TradeTick) {
+    val color = if (tick.isBuy) UP_COLOR else DOWN_COLOR
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = if (tick.mine) 0.12f else 0.04f))
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = formatClock(tick.timeMillis),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(52.dp),
+        )
+        Text(
+            text = asset.priceText(tick.price),
+            style = MaterialTheme.typography.labelMedium,
+            color = color,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        if (tick.mine) {
+            Tag(text = "我", color = color)
             Spacer(Modifier.width(6.dp))
-            Text(
-                text = "现价 · 价差 ${asset.priceText(book.bestAsk - book.bestBid)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = "买盘 ${formatCoins(book.bidDepth)} · 卖盘 ${formatCoins(book.askDepth)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
-        book.bids.forEach { level ->
-            OrderBookRow(
-                asset = asset,
-                level = level,
-                isAsk = false,
-                onClick = { onPickBid(level.price) },
-            )
-        }
+        Text(
+            text = "${if (tick.isBuy) "买" else "卖"} " +
+                "${formatCoins(tick.quantity)} ${asset.unit}",
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1.2f),
+        )
     }
 }
 
@@ -1773,6 +1909,24 @@ private fun SessionChart(asset: StockAsset, now: Long, modifier: Modifier = Modi
     // 每分钟重新采样一次即可；价格曲线本身是连续的。
     val minuteKey = now / 60_000L
     val marketState = remember(asset, minuteKey) { asset.marketState(now) }
+    if (marketState.isAuction) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "集合竞价中",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GOLD_COLOR,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "${formatClock(marketState.dayStart)} 开盘后生成分时",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        return
+    }
     val prevClose = remember(asset, minuteKey) { asset.previousClosePrice(now) }
     val points = remember(asset, minuteKey) {
         val start = marketState.dayStart
