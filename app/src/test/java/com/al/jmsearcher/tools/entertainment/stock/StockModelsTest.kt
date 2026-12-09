@@ -1160,6 +1160,9 @@ class StockModelsTest {
                     openedAt = TEST_NOW,
                     feeCoins = 1,
                     feeDay = beijingDayIndex(TEST_NOW),
+                    settleDay = beijingDayIndex(TEST_NOW),
+                    settlePrice = 19.5,
+                    contractExpiry = TEST_NOW / DAY_MILLIS,
                 ),
             ),
             repoAccruedDay = beijingDayIndex(TEST_NOW),
@@ -1860,6 +1863,217 @@ class StockModelsTest {
         assertFalse(settled.changed)
         assertEquals(0, settled.cashDelta)
         assertEquals(state, settled.state)
+    }
+
+    @Test
+    fun `期货开空冻结保证金并记录空单`() {
+        val oil = StockAsset.FU_OIL
+        val price = oil.priceAt(TEST_NOW)
+        val margin = (price * oil.contractSize * 10 * oil.shortMarginRatio).roundToInt()
+        val opened = StockState().shortSell(
+            asset = oil,
+            quantity = 10,
+            price = price,
+            coins = 100_000,
+            timeMillis = TEST_NOW,
+        )
+        assertTrue(opened.executed)
+        val position = opened.state.shortPosition(oil) ?: error("开空后应有空单")
+        assertEquals(10, position.quantity)
+        assertEquals(price, position.avgPrice, 0.0)
+        assertEquals(margin, position.marginCoins)
+        assertEquals(-margin, opened.coinDelta)
+        assertEquals("开空", opened.state.history.first().note)
+        // 上午开仓，当天收盘开始第一次每日结算。
+        assertEquals(beijingDayIndex(TEST_NOW) - 1, position.settleDay)
+        assertEquals(oil.futuresContractAt(TEST_NOW).expiryDay, position.contractExpiry)
+        // 期货空单按 3 倍杠杆收取三分之一保证金，与做多一致。
+        assertEquals(oil.marginRatio, oil.shortMarginRatio, 0.0)
+    }
+
+    @Test
+    fun `期货空单按收盘价每日结算`() {
+        val oil = StockAsset.FU_OIL
+        val price = oil.priceAt(TEST_NOW)
+        val opened = StockState().shortSell(
+            asset = oil,
+            quantity = 10,
+            price = price,
+            coins = 100_000,
+            timeMillis = TEST_NOW,
+        )
+        assertTrue(opened.executed)
+        val day = beijingDayIndex(TEST_NOW)
+        val close = beijingClose(day)
+        val settlement = oil.priceAt(close)
+        val marginBefore = (price * oil.contractSize * 10 / oil.leverage).roundToInt()
+        val rawPnl = ((price - settlement) * oil.contractSize * 10 * oil.leverage)
+            .roundToInt()
+        val pnl = rawPnl.coerceAtLeast(-marginBefore)
+        val marginAfter = (settlement * oil.contractSize * 10 / oil.leverage).roundToInt()
+
+        val settled = opened.state.settleFutures(100_000, close + MINUTE)
+        assertTrue(settled.changed)
+        val line = settled.lines.single()
+        assertTrue(line.isShort)
+        assertFalse(line.closed)
+        assertFalse(line.expired)
+        assertEquals(1, line.days)
+        assertEquals(settlement, line.settlementPrice, 0.0)
+        assertEquals(pnl, line.pnl)
+        assertEquals(pnl + marginBefore - marginAfter, settled.cashDelta)
+
+        val position = settled.state.shortPosition(oil) ?: error("期货空单不应消失")
+        assertEquals(settlement, position.avgPrice, 0.0)
+        assertEquals(marginAfter, position.marginCoins)
+        assertEquals(day, position.settleDay)
+        assertEquals(settlement, position.settlePrice, 0.0)
+        assertEquals(pnl, settled.state.realizedCoins)
+        assertEquals(settled.state, decodeStockState(encodeStockState(settled.state)))
+
+        // 同一交易日只结算一次。
+        val again = settled.state.settleFutures(100_000, close + HOUR)
+        assertFalse(again.changed)
+        assertEquals(settled.state, again.state)
+    }
+
+    @Test
+    fun `期货空单亏损吃光保证金时强平`() {
+        val oil = StockAsset.FU_OIL
+        val day = beijingDayIndex(TEST_NOW)
+        val price = oil.priceAt(TEST_NOW)
+        // 开空价只有现价的一半，收盘价上涨后亏损远超保证金。
+        val basis = price * 0.5
+        val margin = (basis * oil.contractSize * 10 / oil.leverage).roundToInt()
+        val state = StockState(
+            shorts = mapOf(
+                oil.id to ShortPosition(
+                    assetId = oil.id,
+                    quantity = 10,
+                    avgPrice = basis,
+                    marginCoins = margin,
+                    openedAt = TEST_NOW,
+                    settleDay = day - 1,
+                    contractExpiry = oil.futuresContractAt(TEST_NOW).expiryDay,
+                ),
+            ),
+        )
+        val close = beijingClose(day)
+        val settlement = oil.priceAt(close)
+        val rawPnl = ((basis - settlement) * oil.contractSize * 10 * oil.leverage)
+            .roundToInt()
+        assertTrue("构造的行情应亏光保证金", rawPnl <= -margin)
+
+        val settled = state.settleFutures(0, close + MINUTE)
+        assertTrue(settled.changed)
+        val line = settled.lines.single()
+        assertTrue(line.isShort)
+        assertTrue(line.closed)
+        assertFalse(line.expired)
+        assertEquals(-margin, line.pnl)
+        assertEquals(0, settled.cashDelta)
+        assertNull(settled.state.shortPosition(oil))
+        val record = settled.state.history.first()
+        assertEquals("每日结算强平", record.note)
+        assertTrue(record.isBuy)
+        assertEquals(0, record.amount)
+    }
+
+    @Test
+    fun `期货合约到期按结算价现金交割并换月`() {
+        val oil = StockAsset.FU_OIL
+        val contract = oil.futuresContractAt(TEST_NOW)
+        assertEquals("2401", contract.month)
+        var openDay = contract.expiryDay - 1
+        while (StockMarket.CN.closedOn(openDay)) openDay -= 1
+        val openTime = beijingMorning(openDay)
+        val price = oil.priceAt(openTime)
+        val bought = StockState().buy(
+            oil,
+            quantity = 10,
+            price = price,
+            availableCoins = 100_000,
+            timeMillis = openTime,
+        )
+        assertTrue(bought.executed)
+        val marginBefore = (price * oil.contractSize * 10 / oil.leverage).roundToInt()
+
+        val settled = bought.state.settleFutures(100_000, contract.expiryAt + MINUTE)
+        assertTrue(settled.changed)
+        val line = settled.lines.single()
+        assertTrue(line.closed)
+        assertTrue(line.expired)
+        assertFalse(line.isShort)
+        assertEquals(2, line.days)
+        assertEquals(line.pnl + marginBefore, line.cashDelta)
+        assertEquals(line.pnl, settled.state.realizedCoins)
+        assertNull(settled.state.holding(oil))
+        val record = settled.state.history.first()
+        assertEquals("合约到期交割", record.note)
+        assertFalse(record.isBuy)
+
+        // 到期后自动切到下一月合约，价格曲线保持连续。
+        val next = oil.futuresContractAt(contract.expiryAt + MINUTE)
+        assertEquals("2402", next.month)
+        assertTrue(next.expiryAt > contract.expiryAt)
+        assertEquals(price, oil.priceAt(openTime), 0.0)
+    }
+
+    @Test
+    fun `期货空单到期按结算价现金交割`() {
+        val oil = StockAsset.FU_OIL
+        val contract = oil.futuresContractAt(TEST_NOW)
+        var openDay = contract.expiryDay - 1
+        while (StockMarket.CN.closedOn(openDay)) openDay -= 1
+        val openTime = beijingMorning(openDay)
+        val price = oil.priceAt(openTime)
+        val opened = StockState().shortSell(
+            asset = oil,
+            quantity = 10,
+            price = price,
+            coins = 100_000,
+            timeMillis = openTime,
+        )
+        assertTrue(opened.executed)
+        val marginBefore = (price * oil.contractSize * 10 / oil.leverage).roundToInt()
+
+        val settled = opened.state.settleFutures(100_000, contract.expiryAt + MINUTE)
+        assertTrue(settled.changed)
+        val line = settled.lines.single()
+        assertTrue(line.isShort)
+        assertTrue(line.closed)
+        assertTrue(line.expired)
+        assertEquals(line.pnl + marginBefore, line.cashDelta)
+        assertNull(settled.state.shortPosition(oil))
+        val record = settled.state.history.first()
+        assertEquals("合约到期交割", record.note)
+        assertTrue(record.isBuy)
+    }
+
+    @Test
+    fun `期货空单不计借券费用也不计入融券负债`() {
+        val oil = StockAsset.FU_OIL
+        val oilPrice = oil.priceAt(TEST_NOW)
+        val base = StockState()
+            .shortSell(asset, 10, 20.0, 100_000, TEST_NOW)
+            .state
+            .shortSell(oil, 10, oilPrice, 100_000, TEST_NOW)
+            .state
+        assertEquals(0, base.shortFeeTotal())
+
+        // 首次调用只记录起息日，30 天后才真正计提费用。
+        val start = base.accrueShortInterest(TEST_NOW).state
+        val later = start.accrueShortInterest(TEST_NOW + 30 * DAY_MILLIS).state
+        val oilPosition = later.shortPosition(oil) ?: error("期货空单不应消失")
+        assertEquals(0, oilPosition.feeCoins)
+        assertEquals(0L, oilPosition.feeDay)
+        assertTrue((later.shortPosition(asset)?.feeCoins ?: 0) > 0)
+
+        // 空单保证金与浮盈属于担保资产，但合约市值不是借券负债。
+        val stockLiability = (asset.priceAt(TEST_NOW) * asset.contractSize * 10 *
+            asset.leverage).roundToInt()
+        assertEquals(stockLiability, later.shortLiability(TEST_NOW))
+        assertTrue(later.shortValue(TEST_NOW) > stockLiability - 1)
     }
 
     private fun order(

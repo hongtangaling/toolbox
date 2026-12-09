@@ -62,6 +62,9 @@ internal fun encodeStockState(state: StockState): String {
                 if (holding.dividendDay > 0L) put("dividendDay", holding.dividendDay)
                 if (holding.settleDay > 0L) put("settleDay", holding.settleDay)
                 if (holding.settlePrice > 0.0) put("settlePrice", holding.settlePrice)
+                if (holding.contractExpiry > 0L) {
+                    put("contractExpiry", holding.contractExpiry)
+                }
             },
         )
     }
@@ -109,6 +112,11 @@ internal fun encodeStockState(state: StockState): String {
                 if (position.dividendDay > 0L) put("dividendDay", position.dividendDay)
                 if (position.feeCoins > 0) put("feeCoins", position.feeCoins)
                 if (position.feeDay > 0L) put("feeDay", position.feeDay)
+                if (position.settleDay > 0L) put("settleDay", position.settleDay)
+                if (position.settlePrice > 0.0) put("settlePrice", position.settlePrice)
+                if (position.contractExpiry > 0L) {
+                    put("contractExpiry", position.contractExpiry)
+                }
             },
         )
     }
@@ -152,6 +160,8 @@ internal fun decodeStockState(raw: String?): StockState {
                     dividendDay = item.optLong("dividendDay", 0L).coerceAtLeast(0L),
                     settleDay = item.optLong("settleDay", 0L).coerceAtLeast(0L),
                     settlePrice = item.optDouble("settlePrice", 0.0).coerceAtLeast(0.0),
+                    contractExpiry = item.optLong("contractExpiry", 0L)
+                        .coerceAtLeast(0L),
                 )
             }
         }
@@ -228,6 +238,10 @@ internal fun decodeStockState(raw: String?): StockState {
                     dividendDay = item.optLong("dividendDay", 0L).coerceAtLeast(0L),
                     feeCoins = item.optInt("feeCoins", 0).coerceAtLeast(0),
                     feeDay = item.optLong("feeDay", 0L).coerceAtLeast(0L),
+                    settleDay = item.optLong("settleDay", 0L).coerceAtLeast(0L),
+                    settlePrice = item.optDouble("settlePrice", 0.0).coerceAtLeast(0.0),
+                    contractExpiry = item.optLong("contractExpiry", 0L)
+                        .coerceAtLeast(0L),
                 )
             }
         }

@@ -272,11 +272,16 @@ object StockTool : Tool {
                     val asset = StockAsset.fromId(line.assetId)
                     val name = asset?.displayName ?: line.assetId
                     buildString {
+                        if (line.isShort) append("空单 ")
                         append("$name 结算价 ")
                         append(asset?.priceText(line.settlementPrice) ?: line.settlementPrice)
                         append("，盈亏 ${formatSignedCoins(line.pnl)}")
                         if (line.days > 1) append("（补算 ${line.days} 天）")
-                        if (line.closed) append("，保证金不足已按结算价强平")
+                        if (line.expired) {
+                            append("，合约到期已现金交割")
+                        } else if (line.closed) {
+                            append("，保证金不足已按结算价强平")
+                        }
                     }
                 }
                 messages += "期货每日结算：" + parts.joinToString("；")
@@ -689,13 +694,14 @@ object StockTool : Tool {
                     onRequestShortSell = {
                         val price = selectedAsset.orderBook(now)?.bestBid
                             ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
+                        val action = if (selectedAsset.isFutures) "开空" else "融券卖出"
                         if (selectedAsset.marketState(now).isAuction) {
-                            showToast("集合竞价中，开盘后才能融券卖出", ToastKind.WARNING)
+                            showToast("集合竞价中，开盘后才能$action", ToastKind.WARNING)
                         } else if (selectedAsset.marketState(now).isClosingAuction) {
-                            showToast("收盘集合竞价中，收盘后才能融券卖出", ToastKind.WARNING)
+                            showToast("收盘集合竞价中，收盘后才能$action", ToastKind.WARNING)
                         } else if (selectedAsset.marketState(now).isHalted) {
                             showToast(
-                                "临时停牌中，${selectedAsset.marketState(now).detail}后才能融券卖出",
+                                "临时停牌中，${selectedAsset.marketState(now).detail}后才能$action",
                                 ToastKind.WARNING,
                             )
                         } else if (currentState.maintenanceRatio(currentCoins, now)
@@ -706,25 +712,40 @@ object StockTool : Tool {
                                 ToastKind.WARNING,
                             )
                         } else if (!selectedAsset.shortEligible) {
-                            showToast("该品种暂不支持融券卖出", ToastKind.WARNING)
+                            showToast("该品种暂不支持$action", ToastKind.WARNING)
                         } else if (selectedAsset.maxShortQuantity(currentCoins, price) <= 0) {
-                            showToast("可用资金不足以冻结融券保证金", ToastKind.WARNING)
+                            showToast(
+                                if (selectedAsset.isFutures) {
+                                    "可用资金不足以冻结期货保证金"
+                                } else {
+                                    "可用资金不足以冻结融券保证金"
+                                },
+                                ToastKind.WARNING,
+                            )
                         } else {
                             marginTarget = MarginTarget(selectedAsset, MarginAction.SHORT_SELL)
                         }
                     },
                     onRequestCoverShort = { asset ->
+                        val action = if (asset.isFutures) "平空" else "买券还券"
                         if (asset.marketState(now).isAuction) {
-                            showToast("集合竞价中，开盘后才能买券还券", ToastKind.WARNING)
+                            showToast("集合竞价中，开盘后才能$action", ToastKind.WARNING)
                         } else if (asset.marketState(now).isClosingAuction) {
-                            showToast("收盘集合竞价中，收盘后才能买券还券", ToastKind.WARNING)
+                            showToast("收盘集合竞价中，收盘后才能$action", ToastKind.WARNING)
                         } else if (asset.marketState(now).isHalted) {
                             showToast(
-                                "临时停牌中，${asset.marketState(now).detail}后才能买券还券",
+                                "临时停牌中，${asset.marketState(now).detail}后才能$action",
                                 ToastKind.WARNING,
                             )
                         } else if (currentState.shortQuantity(asset) <= 0) {
-                            showToast("当前没有该品种的融券负债", ToastKind.WARNING)
+                            showToast(
+                                if (asset.isFutures) {
+                                    "当前没有该品种的空单"
+                                } else {
+                                    "当前没有该品种的融券负债"
+                                },
+                                ToastKind.WARNING,
+                            )
                         } else {
                             marginTarget = MarginTarget(asset, MarginAction.COVER)
                         }
@@ -772,7 +793,7 @@ object StockTool : Tool {
                         )
                         Text(
                             "覆盖品种：A 股、科创板、B 股、港股、美股、ETF、QDII、可转债、" +
-                                "商品期货（3× 杠杆）、黄金 ETF、公募 REITs、外汇（10× 杠杆）、" +
+                                "商品期货（3× 杠杆、可开空、按月换月）、黄金 ETF、公募 REITs、外汇（10× 杠杆）、" +
                                 "股票期权、融资融券与国债逆回购。",
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -831,10 +852,12 @@ object StockTool : Tool {
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
-                            "期货每日结算：每个交易日 15:00 收盘后按结算价盯市，当日盈亏" +
+                            "期货双向交易：原油期货可开多或开空，空单同样按 3× 杠杆冻结保证金、" +
+                                "不计借券费用。每个交易日 15:00 收盘后按结算价盯市，当日盈亏" +
                                 "直接计入或扣减可用资金，持仓成本同步调整为结算价，保证金" +
                                 "多退少补。当日亏损亏光保证金或可用资金不足以补足亏损时，按结算价" +
-                                "强制平仓并退回剩余权益；离开应用错过的交易日会逐日补算。",
+                                "强制平仓并退回剩余权益；离开应用错过的交易日会逐日补算。" +
+                                "合约按月换月，最后交易日收盘按结算价现金交割。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -1017,11 +1040,13 @@ object StockTool : Tool {
                                         "负债 ${result.state.marginDebt} 金币"
 
                                 MarginAction.SHORT_SELL ->
-                                    "融券卖出 ${result.quantity}$unit$name @ $priceLabel，" +
+                                    (if (target.asset.isFutures) "开空" else "融券卖出") +
+                                        " ${result.quantity}$unit$name @ $priceLabel，" +
                                         "冻结保证金 ${-result.coinDelta} 金币"
 
                                 MarginAction.COVER ->
-                                    "买券还券 ${result.quantity}$unit$name @ $priceLabel，" +
+                                    (if (target.asset.isFutures) "平空" else "买券还券") +
+                                        " ${result.quantity}$unit$name @ $priceLabel，" +
                                         "退回 ${result.coinDelta} 金币"
                             },
                             failure = when (target.action) {
@@ -1556,6 +1581,15 @@ private fun AssetDetailCard(
                     )
                 }
                 if (asset.isFutures) {
+                    val contract = asset.futuresContractAt(now)
+                    Tag(
+                        text = "合约 ${contract.month}",
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                    Tag(
+                        text = "到期 ${formatOrderDeadline(contract.expiryAt)}",
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
                     Tag(text = "每日结算", color = MaterialTheme.colorScheme.tertiary)
                 }
                 if (asset.tPlusOne) {
@@ -1754,16 +1788,27 @@ private fun AssetDetailCard(
             if (short != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = "融券 ${short.quantity}${asset.unit} · 卖出均价 " +
-                            "${asset.priceText(short.avgPrice)} · 保证金 " +
-                            "${formatCoins(short.marginCoins)} 金币 · 费用 " +
-                            "${formatCoins(short.feeCoins)} 金币",
+                        text = if (asset.isFutures) {
+                            "空单 ${short.quantity}${asset.unit} · 开空均价 " +
+                                "${asset.priceText(short.avgPrice)} · 保证金 " +
+                                "${formatCoins(short.marginCoins)} 金币"
+                        } else {
+                            "融券 ${short.quantity}${asset.unit} · 卖出均价 " +
+                                "${asset.priceText(short.avgPrice)} · 保证金 " +
+                                "${formatCoins(short.marginCoins)} 金币 · 费用 " +
+                                "${formatCoins(short.feeCoins)} 金币"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = GOLD_COLOR,
                     )
                     Text(
-                        text = "融券浮动 ${formatSignedCoins(shortPnl)} 金币 · " +
-                            "买券还券后释放保证金",
+                        text = if (asset.isFutures) {
+                            "空单浮动 ${formatSignedCoins(shortPnl)} 金币 · " +
+                                "平空后释放保证金"
+                        } else {
+                            "融券浮动 ${formatSignedCoins(shortPnl)} 金币 · " +
+                                "买券还券后释放保证金"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = pnlColor(shortPnl),
                     )
@@ -1781,6 +1826,9 @@ private fun AssetDetailCard(
                     }
                     if (asset.leverage > 1) {
                         append(" · 杠杆放大盈亏，可能亏光保证金")
+                    }
+                    if (asset.isFutures) {
+                        append(" · 最后交易日收盘按结算价现金交割")
                     }
                     if (asset.contractSize > 1) {
                         append(" · 1${asset.unit}=${asset.contractSize}份")
@@ -1810,7 +1858,10 @@ private fun AssetDetailCard(
                     contentPadding = compactPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("买 $oneLotLabel", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        if (asset.isFutures) "开多 $oneLotLabel" else "买 $oneLotLabel",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
                 OutlinedButton(
                     onClick = { onRequestBuy(oneLot * 10) },
@@ -1819,7 +1870,11 @@ private fun AssetDetailCard(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        text = if (asset.lotSize > 1) "买 10 手" else "买 ${oneLot * 10} ${asset.unit}",
+                        text = when {
+                            asset.isFutures -> "开多 10 手"
+                            asset.lotSize > 1 -> "买 10 手"
+                            else -> "买 ${oneLot * 10} ${asset.unit}"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
@@ -1829,7 +1884,10 @@ private fun AssetDetailCard(
                     contentPadding = compactPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("买满", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        if (asset.isFutures) "开多满仓" else "买满",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
             }
             if (!asset.isRepo) {
@@ -1840,7 +1898,10 @@ private fun AssetDetailCard(
                         contentPadding = compactPadding,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("卖 $oneLotLabel", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            if (asset.isFutures) "平多 $oneLotLabel" else "卖 $oneLotLabel",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                     OutlinedButton(
                         onClick = { onRequestSell(oneLot * 10) },
@@ -1849,7 +1910,11 @@ private fun AssetDetailCard(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = if (asset.lotSize > 1) "卖 10 手" else "卖 ${oneLot * 10} ${asset.unit}",
+                            text = when {
+                                asset.isFutures -> "平多 10 手"
+                                asset.lotSize > 1 -> "卖 10 手"
+                                else -> "卖 ${oneLot * 10} ${asset.unit}"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                         )
                     }
@@ -1859,7 +1924,10 @@ private fun AssetDetailCard(
                         contentPadding = compactPadding,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("全卖", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            if (asset.isFutures) "全平" else "全卖",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                 }
             }
@@ -1870,7 +1938,10 @@ private fun AssetDetailCard(
                         contentPadding = compactPadding,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("限价买入", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            if (asset.isFutures) "限价开多" else "限价买入",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                     OutlinedButton(
                         onClick = { onRequestLimitSell(null) },
@@ -1878,7 +1949,10 @@ private fun AssetDetailCard(
                         contentPadding = compactPadding,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("限价卖出", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            if (asset.isFutures) "限价平多" else "限价卖出",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                 }
             }
@@ -1905,7 +1979,7 @@ private fun AssetDetailCard(
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(
-                                "融券卖出",
+                                if (asset.isFutures) "开空" else "融券卖出",
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         }
@@ -1917,7 +1991,7 @@ private fun AssetDetailCard(
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(
-                                "买券还券",
+                                if (asset.isFutures) "平空" else "买券还券",
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         }
@@ -2725,9 +2799,12 @@ private fun ShortPositionsSection(
     onCover: (StockAsset) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val hasFuturesShort = state.shorts.keys.any {
+            StockAsset.fromId(it)?.isFutures == true
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "融券负债",
+                text = if (hasFuturesShort) "融券与空单" else "融券负债",
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
@@ -2758,22 +2835,33 @@ private fun ShortPositionsSection(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "融券 ${position.quantity}${asset.unit} · 卖出均价 " +
-                                "${asset.priceText(position.avgPrice)} · 现价 " +
-                                asset.priceText(price),
+                            text = if (asset.isFutures) {
+                                "空单 ${position.quantity}${asset.unit} · 开空均价 " +
+                                    "${asset.priceText(position.avgPrice)} · 现价 " +
+                                    asset.priceText(price)
+                            } else {
+                                "融券 ${position.quantity}${asset.unit} · 卖出均价 " +
+                                    "${asset.priceText(position.avgPrice)} · 现价 " +
+                                    asset.priceText(price)
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "保证金 ${position.marginCoins} 金币 · 费用 " +
-                                "${position.feeCoins} 金币 · 浮动 " +
-                                "${formatSignedCoins(pnl)} 金币",
+                            text = if (asset.isFutures) {
+                                "保证金 ${position.marginCoins} 金币 · 浮动 " +
+                                    "${formatSignedCoins(pnl)} 金币"
+                            } else {
+                                "保证金 ${position.marginCoins} 金币 · 费用 " +
+                                    "${position.feeCoins} 金币 · 浮动 " +
+                                    "${formatSignedCoins(pnl)} 金币"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = pnlColor(pnl),
                         )
                     }
                     TextButton(onClick = { onCover(asset) }) {
-                        Text("还券")
+                        Text(if (asset.isFutures) "平空" else "还券")
                     }
                 }
             }
@@ -2886,7 +2974,7 @@ private fun TradeHistorySection(history: List<StockTrade>, now: Long) {
         } else {
             history.take(10).forEach { trade ->
                 val asset = StockAsset.fromId(trade.assetId) ?: return@forEach
-                val isExpiry = trade.note.startsWith("到期")
+                val isExpiry = trade.note.startsWith("到期") || trade.note == "合约到期交割"
                 val isDividend = trade.note == "现金分红"
                 val isForced = trade.note == "强制平仓"
                 val sideColor = when {
@@ -2901,6 +2989,8 @@ private fun TradeHistorySection(history: List<StockTrade>, now: Long) {
                     isForced -> "强平"
                     trade.note == "融券卖出" -> "融券"
                     trade.note == "买券还券" -> "还券"
+                    trade.note == "开空" -> "开空"
+                    trade.note == "平空" -> "平空"
                     else -> if (trade.isBuy) "买" else "卖"
                 }
                 Surface(
@@ -3342,6 +3432,7 @@ private fun MarginTradeDialog(
     onConfirm: (Int) -> Unit,
 ) {
     val asset = target.asset
+    val isFutures = asset.isFutures
     val price = asset.priceAt(now)
     // 融资买入、买券还券吃卖盘，融券卖出吃买盘；最多按卖一 / 买一估算。
     val bookPrice = when (target.action) {
@@ -3406,8 +3497,8 @@ private fun MarginTradeDialog(
         maxQuantity <= 0 && target.action == MarginAction.BUY ->
             "自有资金不足，且最多只能借到与自有资金等额的融资。"
         maxQuantity <= 0 && target.action == MarginAction.SHORT_SELL ->
-            "可用资金不足以冻结融券保证金。"
-        maxQuantity <= 0 -> "当前没有可归还的融券数量。"
+            if (isFutures) "可用资金不足以冻结期货保证金。" else "可用资金不足以冻结融券保证金。"
+        maxQuantity <= 0 -> if (isFutures) "当前没有可平的空单。" else "当前没有可归还的融券数量。"
         !quantityValid && target.action != MarginAction.COVER &&
             quantity != null && quantity > 0 && maxQuantity > 0 ->
             if (asset.lotSize > 1) {
@@ -3427,8 +3518,8 @@ private fun MarginTradeDialog(
             Text(
                 when (target.action) {
                     MarginAction.BUY -> "融资买入"
-                    MarginAction.SHORT_SELL -> "融券卖出"
-                    MarginAction.COVER -> "买券还券"
+                    MarginAction.SHORT_SELL -> if (isFutures) "开空" else "融券卖出"
+                    MarginAction.COVER -> if (isFutures) "平空" else "买券还券"
                 },
             )
         },
@@ -3453,8 +3544,8 @@ private fun MarginTradeDialog(
                     Tag(
                         text = when (target.action) {
                             MarginAction.BUY -> "融资"
-                            MarginAction.SHORT_SELL -> "融券"
-                            MarginAction.COVER -> "还券"
+                            MarginAction.SHORT_SELL -> if (isFutures) "空单" else "融券"
+                            MarginAction.COVER -> if (isFutures) "平空" else "还券"
                         },
                         color = when (target.action) {
                             MarginAction.BUY -> UP_COLOR
@@ -3475,7 +3566,11 @@ private fun MarginTradeDialog(
                     supportingText = {
                         Text(
                             text = if (target.action == MarginAction.COVER) {
-                                "最多 $maxQuantity${asset.unit}，可归还零股"
+                                if (isFutures) {
+                                    "最多 $maxQuantity${asset.unit}，可部分平空"
+                                } else {
+                                    "最多 $maxQuantity${asset.unit}，可归还零股"
+                                }
                             } else {
                                 "最多 $maxQuantity${asset.unit}（" +
                                     "${asset.minBuyQuantity}${asset.unit}起，" +
@@ -3548,18 +3643,26 @@ private fun MarginTradeDialog(
                         )
                         OrderRow("成交价下跌 1% 约赚", "${formatCoins(onePercentPnl)} 金币")
                         Text(
-                            text = "融券是先卖后买：价格下跌才盈利，上涨会亏损，最多亏掉这笔保证金。" +
-                                "持有期间按年化 8% 计提借券费用，还券时连同盈亏一起结算。",
+                            text = if (isFutures) {
+                                "开空是先卖后买：价格下跌才盈利，上涨会亏损，最多亏掉这笔保证金。" +
+                                    "持仓按收盘价每日无负债结算，合约到期按结算价现金交割。"
+                            } else {
+                                "融券是先卖后买：价格下跌才盈利，上涨会亏损，最多亏掉这笔保证金。" +
+                                    "持有期间按年化 8% 计提借券费用，还券时连同盈亏一起结算。"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = GOLD_COLOR,
                         )
                     }
 
                     MarginAction.COVER -> {
-                        OrderRow("卖出均价", "${asset.priceText(short?.avgPrice ?: 0.0)} 金币")
+                        OrderRow(
+                            if (isFutures) "开空均价" else "卖出均价",
+                            "${asset.priceText(short?.avgPrice ?: 0.0)} 金币",
+                        )
                         OrderRow("释放保证金", "${formatCoins(coverMargin)} 金币")
                         OrderRow(
-                            label = "融券盈亏",
+                            label = if (isFutures) "空单盈亏" else "融券盈亏",
                             value = "${formatSignedCoins(coverPnl)} 金币",
                             strong = true,
                         )
@@ -3573,7 +3676,11 @@ private fun MarginTradeDialog(
                         )
                         if (coverPnl > 0) {
                             Text(
-                                text = "价格已低于卖出均价，这笔还券锁定盈利。",
+                                text = if (isFutures) {
+                                    "价格已低于开空均价，这笔空单锁定盈利。"
+                                } else {
+                                    "价格已低于卖出均价，这笔还券锁定盈利。"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = UP_COLOR,
                             )
@@ -3589,7 +3696,11 @@ private fun MarginTradeDialog(
                     )
                 }
                 Text(
-                    text = "纯模拟融资融券，不涉及真实券商账户或真实资金。",
+                    text = if (isFutures) {
+                        "纯模拟期货交易，不涉及真实期货账户或真实资金。"
+                    } else {
+                        "纯模拟融资融券，不涉及真实券商账户或真实资金。"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -3603,8 +3714,8 @@ private fun MarginTradeDialog(
                 Text(
                     when (target.action) {
                         MarginAction.BUY -> "确认融资买入"
-                        MarginAction.SHORT_SELL -> "确认融券卖出"
-                        MarginAction.COVER -> "确认还券"
+                        MarginAction.SHORT_SELL -> if (isFutures) "确认开空" else "确认融券卖出"
+                        MarginAction.COVER -> if (isFutures) "确认平空" else "确认还券"
                     },
                 )
             }

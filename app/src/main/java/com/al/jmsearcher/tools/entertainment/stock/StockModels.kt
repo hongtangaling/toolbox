@@ -699,10 +699,11 @@ internal enum class StockAsset(
         volatility = 0.070,
         riskLabel = "极高",
         unit = "手",
-        note = "3 倍杠杆，模拟按日盘时段报价，亏损可能亏光保证金",
+        note = "3 倍杠杆，可做多或开空，每日无负债结算，合约到期按结算价现金交割",
         dailyLimit = 0.0,
         tPlusOne = false,
         leverage = 3,
+        shortEligible = true,
     ),
     AU_GOLD(
         id = "au_gold",
@@ -989,6 +990,64 @@ internal enum class StockAsset(
     /** 期权是否已过当月到期时点。 */
     fun optionExpired(now: Long): Boolean =
         isOption && now >= optionExpiryAt(now)
+
+    /**
+     * 期货在 [dayIndex] 所属合约月份的最后交易日。
+     *
+     * 取当月最后一个交易日，周末与节假日按交易所休市表回退。
+     */
+    fun futuresExpiryDay(dayIndex: Long): Long {
+        if (!isFutures) return dayIndex
+        val year = beijingYearOf(dayIndex)
+        val month = beijingMonthOf(dayIndex)
+        val nextMonthFirst = if (month == 11) {
+            beijingDayIndexAt(year + 1, 0, 1)
+        } else {
+            beijingDayIndexAt(year, month + 1, 1)
+        }
+        var day = nextMonthFirst - 1
+        while (exchange.closedOn(day)) day -= 1
+        return day
+    }
+
+    /** 期货在 [dayIndex] 所属合约的最后交易时点（最后交易日收盘）。 */
+    fun futuresExpiryTime(dayIndex: Long): Long {
+        if (!isFutures) return 0L
+        return futuresSettlementTime(this, futuresExpiryDay(dayIndex))
+    }
+
+    /**
+     * [now] 时正在交易的期货合约；到期后自动切到下一月合约。
+     *
+     * 价格曲线保持连续，换月只是更换合约代码与最后交易日，不重新定价。
+     */
+    fun futuresContractAt(now: Long): FuturesContract {
+        var anchor = beijingDayIndex(now)
+        var expiryDay = futuresExpiryDay(anchor)
+        if (now >= futuresSettlementTime(this, expiryDay)) {
+            anchor = if (beijingMonthOf(expiryDay) == 11) {
+                beijingDayIndexAt(beijingYearOf(expiryDay) + 1, 0, 1)
+            } else {
+                beijingDayIndexAt(
+                    beijingYearOf(expiryDay),
+                    beijingMonthOf(expiryDay) + 1,
+                    1,
+                )
+            }
+            expiryDay = futuresExpiryDay(anchor)
+        }
+        val label = String.format(
+            Locale.US,
+            "%02d%02d",
+            beijingYearOf(expiryDay) % 100,
+            beijingMonthOf(expiryDay) + 1,
+        )
+        return FuturesContract(
+            month = label,
+            expiryDay = expiryDay,
+            expiryAt = futuresSettlementTime(this, expiryDay),
+        )
+    }
 
     /** 融券保证金比例：无杠杆品种收 50%，杠杆品种沿用杠杆保证金比例。 */
     val shortMarginRatio: Double
@@ -1660,6 +1719,8 @@ internal data class StockHolding(
     val settleDay: Long = 0L,
     /** 期货最近一次每日结算价；0 表示还没结算过。 */
     val settlePrice: Double = 0.0,
+    /** 当前期货合约的最后交易日；0 表示非期货或旧存档。 */
+    val contractExpiry: Long = 0L,
 ) {
     /** 当前可卖数量；T+1 品种当天买入的部分不能卖。 */
     fun sellable(asset: StockAsset, dayIndex: Long): Int =
@@ -1935,6 +1996,12 @@ internal data class ShortPosition(
     val feeCoins: Int = 0,
     /** 上一次计提融券费用的北京时间交易日；0 表示尚未开始计息。 */
     val feeDay: Long = 0L,
+    /** 期货空单上一次每日结算的交易日；0 表示尚未结算。 */
+    val settleDay: Long = 0L,
+    /** 期货空单上一次每日结算的结算价。 */
+    val settlePrice: Double = 0.0,
+    /** 当前期货空单合约的最后交易日；0 表示非期货或旧存档。 */
+    val contractExpiry: Long = 0L,
 ) {
     /** 按现价计算的浮动盈亏，最多亏掉已冻结的保证金。 */
     fun pnl(asset: StockAsset, price: Double): Int {
@@ -2017,6 +2084,14 @@ internal data class OptionSettlement(
     val changed: Boolean get() = expired.isNotEmpty()
 }
 
+/** 当前挂着的期货合约：月份代码、最后交易日与交割时点。 */
+internal data class FuturesContract(
+    /** 合约月份代码，例如 2401 表示 2024 年 1 月。 */
+    val month: String,
+    val expiryDay: Long,
+    val expiryAt: Long,
+)
+
 /** 一笔期货持仓的每日无负债结算摘要。 */
 internal data class FuturesSettlementLine(
     val assetId: String,
@@ -2029,8 +2104,12 @@ internal data class FuturesSettlementLine(
     val cashDelta: Int,
     /** 本次补算覆盖的结算日数量。 */
     val days: Int,
-    /** 可用资金不足以补足亏损，已按结算价强平。 */
+    /** 可用资金不足以补足亏损，已按结算价强平或到期交割。 */
     val closed: Boolean,
+    /** 这是期货空单的结算。 */
+    val isShort: Boolean = false,
+    /** 因合约到期而按结算价现金交割。 */
+    val expired: Boolean = false,
 )
 
 /** 期货每日无负债结算结果。 */
@@ -2094,10 +2173,16 @@ internal data class StockState(
     /** 融券仓位当前占用的保证金加浮动盈亏。 */
     fun shortValue(now: Long): Int = shortMarginTotal() + shortPnl(now)
 
-    /** 按现价买回全部融券负债所需的市值。 */
+    /**
+     * 按现价买回全部融券负债所需的市值。
+     *
+     * 期货空单不是借券负债，保证金与浮动盈亏已经计入担保资产，不能再把
+     * 合约市值算作负债，否则会重复扣减并误触发追保。
+     */
     fun shortLiability(now: Long): Int =
         shorts.values.sumOf { position ->
             val asset = StockAsset.fromId(position.assetId) ?: return@sumOf 0
+            if (asset.isFutures) return@sumOf 0
             (asset.priceAt(now) * asset.contractSize * position.quantity * asset.leverage)
                 .roundToInt()
                 .coerceAtLeast(0)
@@ -2222,7 +2307,12 @@ internal data class StockState(
         val updated = LinkedHashMap<String, ShortPosition>(shorts.size)
         shorts.forEach { (assetId, position) ->
             val asset = StockAsset.fromId(assetId)
-            if (asset == null || position.feeDay <= 0L) {
+            // 期货空单不借券，没有借券费用。
+            if (asset == null || asset.isFutures) {
+                updated[assetId] = position
+                return@forEach
+            }
+            if (position.feeDay <= 0L) {
                 updated[assetId] = position.copy(feeDay = today)
                 return@forEach
             }
@@ -2338,17 +2428,29 @@ internal data class StockState(
         val positions = holdings.values.filter { holding ->
             StockAsset.fromId(holding.assetId)?.isFutures == true
         }
-        if (positions.isEmpty()) return FuturesSettlement(this, 0)
+        val shortPositions = shorts.values.filter { position ->
+            StockAsset.fromId(position.assetId)?.isFutures == true
+        }
+        if (positions.isEmpty() && shortPositions.isEmpty()) {
+            return FuturesSettlement(this, 0)
+        }
         val today = beijingDayIndex(now)
         var state = this
         var available = coins.coerceAtLeast(0)
         var cashDelta = 0
-        val lines = ArrayList<FuturesSettlementLine>(positions.size)
+        val lines = ArrayList<FuturesSettlementLine>(positions.size + shortPositions.size)
         positions.forEach { holding ->
             val asset = StockAsset.fromId(holding.assetId) ?: return@forEach
             val opened = holding.openedDay.takeIf { it > Long.MIN_VALUE } ?: today
             val firstDay = if (holding.settleDay > 0L) holding.settleDay + 1 else opened
-            val startDay = maxOf(firstDay, today - FUTURES_SETTLE_MAX_DAYS)
+            // 旧存档没有记录合约，按最后结算日或开仓日所在的月份推算。
+            val contractExpiry = holding.contractExpiry.takeIf { it > 0L }
+                ?: asset.futuresExpiryDay(
+                    if (holding.settleDay > 0L) holding.settleDay else opened,
+                )
+            var startDay = maxOf(firstDay, today - FUTURES_SETTLE_MAX_DAYS)
+            // 离开太久跳过了到期日时，从到期日开始补一笔结算并交割。
+            if (contractExpiry < startDay) startDay = contractExpiry
             if (startDay > today) return@forEach
 
             var basis = holding.avgPrice
@@ -2358,6 +2460,7 @@ internal data class StockState(
             var positionCash = 0
             var days = 0
             var closed = false
+            var expired = false
             var day = startDay
             while (day <= today) {
                 if (!asset.exchange.closedOn(day)) {
@@ -2406,6 +2509,30 @@ internal data class StockState(
                         positionCash += delta
                         available += delta
                         basis = price
+                        // 最后交易日收盘按结算价现金交割，退回保证金与全部盈亏。
+                        if (settleTime >= asset.futuresExpiryTime(day)) {
+                            val proceeds = marginAfter
+                            positionCash += proceeds
+                            available += proceeds
+                            closed = true
+                            expired = true
+                            val record = StockTrade(
+                                timeMillis = settleTime,
+                                assetId = asset.id,
+                                isBuy = false,
+                                quantity = holding.quantity,
+                                price = price,
+                                amount = proceeds,
+                                fee = 0,
+                                tax = 0,
+                                note = "合约到期交割",
+                            )
+                            state = state.copy(
+                                history = (listOf(record) + state.history)
+                                    .take(MAX_TRADE_HISTORY),
+                            )
+                            break
+                        }
                     }
                 }
                 day += 1
@@ -2435,6 +2562,139 @@ internal data class StockState(
                 cashDelta = positionCash,
                 days = days,
                 closed = closed,
+                expired = expired,
+            )
+        }
+
+        shortPositions.forEach { position ->
+            val asset = StockAsset.fromId(position.assetId) ?: return@forEach
+            val openDay = if (position.openedAt > 0L) {
+                beijingDayIndex(position.openedAt)
+            } else {
+                today
+            }
+            val opened = if (position.settleDay > 0L) position.settleDay else openDay
+            val firstDay = if (position.settleDay > 0L) position.settleDay + 1 else opened
+            val contractExpiry = position.contractExpiry.takeIf { it > 0L }
+                ?: asset.futuresExpiryDay(opened)
+            var startDay = maxOf(firstDay, today - FUTURES_SETTLE_MAX_DAYS)
+            if (contractExpiry < startDay) startDay = contractExpiry
+            if (startDay > today) return@forEach
+
+            var basis = position.avgPrice
+            var marginCoins = position.marginCoins
+            var settleDay = position.settleDay
+            var lastPrice = position.settlePrice
+            var pnlTotal = 0
+            var positionCash = 0
+            var days = 0
+            var closed = false
+            var expired = false
+            var day = startDay
+            while (day <= today) {
+                if (!asset.exchange.closedOn(day)) {
+                    val settleTime = futuresSettlementTime(asset, day)
+                    if (settleTime <= now) {
+                        val price = asset.priceAt(settleTime)
+                        val contract = asset.contractSize
+                        val marginBefore = (basis * contract * position.quantity /
+                            asset.leverage).roundToInt().coerceAtLeast(0)
+                        // 空单价格下跌才盈利；基差从上次结算价逐日重算。
+                        val rawPnl = ((basis - price) * contract * position.quantity *
+                            asset.leverage).roundToInt()
+                        // 亏损吃光保证金时同样直接强平。
+                        val wipedOut = rawPnl <= -marginBefore
+                        val pnl = rawPnl.coerceAtLeast(-marginBefore)
+                        val marginAfter = (price * contract * position.quantity /
+                            asset.leverage).roundToInt().coerceAtLeast(0)
+                        val delta = pnl + marginBefore - marginAfter
+                        days += 1
+                        pnlTotal += pnl
+                        lastPrice = price
+                        settleDay = day
+                        if (wipedOut || (delta < 0 && available + delta < 0)) {
+                            val proceeds = (marginBefore + pnl).coerceAtLeast(0)
+                            positionCash += proceeds
+                            available += proceeds
+                            closed = true
+                            val record = StockTrade(
+                                timeMillis = settleTime,
+                                assetId = asset.id,
+                                isBuy = true,
+                                quantity = position.quantity,
+                                price = price,
+                                amount = proceeds,
+                                fee = 0,
+                                tax = 0,
+                                note = "每日结算强平",
+                            )
+                            state = state.copy(
+                                shorts = state.shorts - asset.id,
+                                history = (listOf(record) + state.history)
+                                    .take(MAX_TRADE_HISTORY),
+                            )
+                            break
+                        }
+                        positionCash += delta
+                        available += delta
+                        basis = price
+                        marginCoins = marginAfter
+                        // 到期按结算价买入平空，退回保证金与全部盈亏。
+                        if (settleTime >= asset.futuresExpiryTime(day)) {
+                            val proceeds = marginAfter
+                            positionCash += proceeds
+                            available += proceeds
+                            closed = true
+                            expired = true
+                            val record = StockTrade(
+                                timeMillis = settleTime,
+                                assetId = asset.id,
+                                isBuy = true,
+                                quantity = position.quantity,
+                                price = price,
+                                amount = proceeds,
+                                fee = 0,
+                                tax = 0,
+                                note = "合约到期交割",
+                            )
+                            state = state.copy(
+                                shorts = state.shorts - asset.id,
+                                history = (listOf(record) + state.history)
+                                    .take(MAX_TRADE_HISTORY),
+                            )
+                            break
+                        }
+                    }
+                }
+                day += 1
+            }
+            if (days == 0) return@forEach
+            cashDelta += positionCash
+            if (!closed) {
+                state = state.copy(
+                    shorts = state.shorts + (
+                        asset.id to position.copy(
+                            avgPrice = basis,
+                            marginCoins = marginCoins,
+                            settleDay = settleDay,
+                            settlePrice = lastPrice,
+                        )
+                        ),
+                )
+            }
+            state = state.copy(
+                realizedCoins = state.realizedCoins + pnlTotal,
+            )
+            lines += FuturesSettlementLine(
+                assetId = asset.id,
+                quantity = position.quantity,
+                settlementPrice = lastPrice,
+                pnl = pnlTotal,
+                cashDelta = positionCash,
+                days = days,
+                closed = closed,
+                isShort = true,
+                expired = expired,
             )
         }
         return FuturesSettlement(state, cashDelta, lines)
@@ -2721,6 +2981,7 @@ internal data class StockState(
         } else {
             (old.avgPrice * oldQuantity + price * quantity) / newQuantity
         }
+        val day = beijingDayIndex(timeMillis)
         val position = ShortPosition(
             assetId = asset.id,
             quantity = newQuantity,
@@ -2732,6 +2993,19 @@ internal data class StockState(
             // 已累计的借券费用不能因加空而清零。
             feeCoins = old?.feeCoins ?: 0,
             feeDay = old?.feeDay ?: 0L,
+            // 期货空单从开仓当天收盘开始结算；收盘后开仓则从下一个交易日算起。
+            settleDay = when {
+                !asset.isFutures -> 0L
+                old != null && old.settleDay > 0L -> old.settleDay
+                timeMillis >= futuresSettlementTime(asset, day) -> day
+                else -> day - 1
+            },
+            settlePrice = if (asset.isFutures) old?.settlePrice ?: 0.0 else 0.0,
+            contractExpiry = when {
+                !asset.isFutures -> 0L
+                old != null && old.contractExpiry >= day -> old.contractExpiry
+                else -> asset.futuresContractAt(timeMillis).expiryDay
+            },
         )
         val record = StockTrade(
             timeMillis = timeMillis,
@@ -2742,7 +3016,7 @@ internal data class StockState(
             amount = (price * asset.contractSize * quantity).roundToInt(),
             fee = 0,
             tax = 0,
-            note = "融券卖出",
+            note = if (asset.isFutures) "开空" else "融券卖出",
         )
         return TradeResult(
             state = copy(
@@ -2795,7 +3069,7 @@ internal data class StockState(
             amount = (price * asset.contractSize * count).roundToInt(),
             fee = fee,
             tax = 0,
-            note = note,
+            note = if (asset.isFutures && note == "买券还券") "平空" else note,
         )
         return TradeResult(
             state = copy(
@@ -2890,9 +3164,17 @@ internal data class StockState(
                 settleDay = when {
                     !asset.isFutures -> 0L
                     old != null && old.settleDay > 0L -> old.settleDay
+                    // 收盘后成交的仓位从下一个交易日开始盯市，避免反向补算当天盈亏。
+                    timeMillis >= futuresSettlementTime(asset, day) -> day
                     else -> day - 1
                 },
                 settlePrice = if (asset.isFutures) old?.settlePrice ?: 0.0 else 0.0,
+                // 加仓沿用未到期的合约；已换月则挂到下一月合约。
+                contractExpiry = when {
+                    !asset.isFutures -> 0L
+                    old != null && old.contractExpiry >= day -> old.contractExpiry
+                    else -> asset.futuresContractAt(timeMillis).expiryDay
+                },
             )
             )
         val record = StockTrade(
@@ -3041,6 +3323,8 @@ internal data class StockState(
             state.shorts.keys.toList().forEach { assetId ->
                 val position = state.shorts[assetId] ?: return@forEach
                 val asset = StockAsset.fromId(assetId) ?: return@forEach
+                // 期货空单由每日无负债结算处理，不走融券强制平仓。
+                if (asset.isFutures) return@forEach
                 if (!asset.marketState(now).isOpen) return@forEach
                 val price = asset.forceCoverPrice(now)
                 val result = state.coverShort(
@@ -3154,6 +3438,18 @@ private fun beijingDayIndexAt(year: Int, month: Int, dayOfMonth: Int): Long {
     val doy = (153L * mp + 2) / 5 + dayOfMonth - 1
     val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
     return era * 146_097L + doe - 719_468L
+}
+
+/** 北京时间第 [dayIndex] 天所属的月份（0 表示 1 月）。 */
+private fun beijingMonthOf(dayIndex: Long): Int {
+    val z = dayIndex + 719_468L
+    val era = Math.floorDiv(z, 146_097L)
+    val doe = z - era * 146_097L
+    val yoe = (doe - doe / 1_460L + doe / 36_524L - doe / 146_096L) / 365L
+    val doy = doe - (365L * yoe + yoe / 4 - yoe / 100)
+    val mp = (5L * doy + 2) / 153
+    val month = if (mp < 10) mp + 3 else mp - 9
+    return month.toInt() - 1
 }
 
 /** 北京时间第 [dayIndex] 天所属的年份。 */
