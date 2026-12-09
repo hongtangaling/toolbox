@@ -117,6 +117,7 @@ internal fun encodeStockState(state: StockState): String {
         put("marginDay", state.marginDay)
         put("repoAccruedDay", state.repoAccruedDay)
         put("repoCarry", state.repoCarry)
+        if (state.riskWarnDay > 0L) put("riskWarnDay", state.riskWarnDay)
     }.toString()
 }
 
@@ -234,6 +235,7 @@ internal fun decodeStockState(raw: String?): StockState {
             shorts = shorts,
             repoAccruedDay = json.optLong("repoAccruedDay", 0L).coerceAtLeast(0L),
             repoCarry = json.optDouble("repoCarry", 0.0).coerceIn(0.0, 1.0),
+            riskWarnDay = json.optLong("riskWarnDay", 0L).coerceAtLeast(0L),
         )
     }.getOrDefault(StockState())
 }

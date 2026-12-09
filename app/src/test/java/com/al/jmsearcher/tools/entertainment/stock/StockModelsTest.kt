@@ -750,6 +750,125 @@ class StockModelsTest {
     }
 
     @Test
+    fun `维持担保比例按担保资产除以融资融券负债`() {
+        val price = asset.priceAt(TEST_NOW)
+        val holding = StockHolding(assetId = asset.id, quantity = 100, avgPrice = 20.0)
+        val state = StockState(
+            holdings = mapOf(asset.id to holding),
+            marginDebt = 1_000,
+        )
+        val expected = holding.marketValue(asset, price) / 1_000.0
+        assertEquals(expected, state.maintenanceRatio(0, TEST_NOW)!!, 1e-9)
+
+        // 融券负债按现价计，保证金与浮盈计入担保资产。
+        val sold = StockState()
+            .shortSell(asset, 10, 20.0, coins = 1_000, TEST_NOW)
+            .state
+        assertEquals(
+            (price * 10).roundToInt(),
+            sold.shortLiability(TEST_NOW),
+        )
+        val assets = 900 + sold.shortValue(TEST_NOW)
+        assertEquals(
+            assets / (price * 10).roundToInt().toDouble(),
+            sold.maintenanceRatio(900, TEST_NOW)!!,
+            1e-9,
+        )
+    }
+
+    @Test
+    fun `担保比例低于强平线会自动卖券还款并记录强制平仓`() {
+        val price = asset.priceAt(TEST_NOW)
+        val state = StockState(
+            holdings = mapOf(
+                asset.id to StockHolding(
+                    assetId = asset.id,
+                    quantity = 100,
+                    avgPrice = 20.0,
+                ),
+            ),
+            marginDebt = (price * 100 * 2).roundToInt(),
+            marginDay = beijingDayIndex(TEST_NOW),
+        )
+        assertTrue(
+            state.maintenanceRatio(0, TEST_NOW)!! < MARGIN_LIQUIDATION_RATIO,
+        )
+
+        val forced = state.forceLiquidate(0, TEST_NOW)
+        assertTrue(forced.happened)
+        assertEquals(1, forced.sold.size)
+        assertEquals(0, forced.state.quantity(asset))
+        assertTrue("强平后负债应减少", forced.state.marginDebt < state.marginDebt)
+        assertEquals("强制平仓", forced.state.history.first().note)
+        assertTrue(forced.ratio < MARGIN_LIQUIDATION_RATIO)
+    }
+
+    @Test
+    fun `追保线与强平线之间只提示不强平`() {
+        val price = asset.priceAt(TEST_NOW)
+        val holding = StockHolding(assetId = asset.id, quantity = 100, avgPrice = 20.0)
+        val value = holding.marketValue(asset, price).toDouble()
+        val state = StockState(
+            holdings = mapOf(asset.id to holding),
+            // 担保比例落在 130%–150% 之间。
+            marginDebt = (value / 1.4).roundToInt(),
+        )
+        val ratio = state.maintenanceRatio(0, TEST_NOW)!!
+        assertTrue(ratio < MARGIN_WARNING_RATIO)
+        assertTrue(ratio >= MARGIN_LIQUIDATION_RATIO)
+
+        val forced = state.forceLiquidate(0, TEST_NOW)
+        assertFalse(forced.happened)
+        assertEquals(state, forced.state)
+    }
+
+    @Test
+    fun `当天买入的 T加1 持仓不会被强平`() {
+        val today = beijingDayIndex(TEST_NOW)
+        val state = StockState(
+            holdings = mapOf(
+                asset.id to StockHolding(
+                    assetId = asset.id,
+                    quantity = 100,
+                    avgPrice = 20.0,
+                    todayBought = 100,
+                    boughtDay = today,
+                ),
+            ),
+            marginDebt = 100_000,
+            marginDay = today,
+        )
+        assertTrue(state.maintenanceRatio(0, TEST_NOW)!! < MARGIN_LIQUIDATION_RATIO)
+        val forced = state.forceLiquidate(0, TEST_NOW)
+        assertFalse(forced.happened)
+        assertEquals(100, forced.state.quantity(asset))
+    }
+
+    @Test
+    fun `担保比例低于追保线时不能新增融资融券`() {
+        val price = asset.priceAt(TEST_NOW)
+        val state = StockState(
+            holdings = mapOf(
+                asset.id to StockHolding(
+                    assetId = asset.id,
+                    quantity = 100,
+                    avgPrice = 20.0,
+                ),
+            ),
+            marginDebt = (price * 100 * 2.5).roundToInt(),
+            marginDay = beijingDayIndex(TEST_NOW),
+        )
+        assertTrue(state.maintenanceRatio(1_000, TEST_NOW)!! < MARGIN_WARNING_RATIO)
+
+        assertFalse(
+            state.buyOnMargin(asset, 10, price, coins = 1_000, TEST_NOW).executed,
+        )
+        assertFalse(
+            state.shortSell(asset, 10, price, coins = 1_000, TEST_NOW).executed,
+        )
+    }
+
+    @Test
     fun `国债逆回购价格固定并按日累计利息`() {
         val repo = StockAsset.REPO_GC001
         assertEquals(10.0, repo.priceAt(TEST_NOW + 5 * HOUR), 0.0)
@@ -807,6 +926,7 @@ class StockModelsTest {
             ),
             repoAccruedDay = beijingDayIndex(TEST_NOW),
             repoCarry = 0.4,
+            riskWarnDay = beijingDayIndex(TEST_NOW),
         )
         val restored = decodeStockState(encodeStockState(state))
         assertEquals(state, restored)

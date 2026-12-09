@@ -226,6 +226,7 @@ object StockTool : Tool {
         fun settleUpkeep(source: StockState, time: Long): StockState {
             var state = source
             var cashDelta = 0
+            var risky = false
             val messages = ArrayList<String>()
 
             val repo = state.settleRepoInterest(time)
@@ -267,6 +268,36 @@ object StockTool : Tool {
                 }
                 messages += "现金分红：" + parts.joinToString("；")
             }
+            val available = (coins ?: 0) + cashDelta
+            val forced = state.forceLiquidate(available, time)
+            if (forced.happened) {
+                state = forced.state
+                cashDelta += forced.cashDelta
+                risky = true
+                val parts = ArrayList<String>()
+                if (forced.sold.isNotEmpty()) {
+                    parts += "卖出 " + forced.sold.joinToString("、")
+                }
+                if (forced.covered.isNotEmpty()) {
+                    parts += "买券还券 " + forced.covered.joinToString("、")
+                }
+                messages += "维持担保比例 " +
+                    String.format(Locale.US, "%.1f%%", forced.ratio * 100) +
+                    "，低于 130% 已强制平仓：" + parts.joinToString("；")
+            }
+            val ratio = state.maintenanceRatio(available + forced.cashDelta, time)
+            if (ratio != null && ratio < MARGIN_WARNING_RATIO) {
+                val today = beijingDayIndex(time)
+                if (state.riskWarnDay != today) {
+                    state = state.copy(riskWarnDay = today)
+                    risky = true
+                    messages += "维持担保比例 " +
+                        String.format(Locale.US, "%.1f%%", ratio * 100) +
+                        "，低于追保线 150%，请先还款或去农场赚金币"
+                }
+            } else if (state.riskWarnDay != 0L) {
+                state = state.copy(riskWarnDay = 0L)
+            }
             if (state !== source) {
                 stockState = state
                 persistStock()
@@ -274,7 +305,11 @@ object StockTool : Tool {
                 if (messages.isNotEmpty()) {
                     showToast(
                         messages.joinToString("；"),
-                        if (cashDelta > 0) ToastKind.SUCCESS else ToastKind.INFO,
+                        when {
+                            risky -> ToastKind.WARNING
+                            cashDelta > 0 -> ToastKind.SUCCESS
+                            else -> ToastKind.INFO
+                        },
                     )
                 }
             }
@@ -566,6 +601,13 @@ object StockTool : Tool {
                                 "临时停牌中，${selectedAsset.marketState(now).detail}后才能融资买入",
                                 ToastKind.WARNING,
                             )
+                        } else if (currentState.maintenanceRatio(currentCoins, now)
+                                ?.let { it < MARGIN_WARNING_RATIO } == true
+                        ) {
+                            showToast(
+                                "维持担保比例低于 150%，请先还款或去农场赚金币",
+                                ToastKind.WARNING,
+                            )
                         } else if (!selectedAsset.marginEligible) {
                             showToast("该品种不是融资融券标的", ToastKind.WARNING)
                         } else if (selectedAsset.maxBuyQuantity(currentCoins * 2, price) <= 0) {
@@ -582,6 +624,13 @@ object StockTool : Tool {
                         } else if (selectedAsset.marketState(now).isHalted) {
                             showToast(
                                 "临时停牌中，${selectedAsset.marketState(now).detail}后才能融券卖出",
+                                ToastKind.WARNING,
+                            )
+                        } else if (currentState.maintenanceRatio(currentCoins, now)
+                                ?.let { it < MARGIN_WARNING_RATIO } == true
+                        ) {
+                            showToast(
+                                "维持担保比例低于 150%，请先还款或去农场赚金币",
                                 ToastKind.WARNING,
                             )
                         } else if (!selectedAsset.shortEligible) {
@@ -725,7 +774,10 @@ object StockTool : Tool {
                         Text(
                             "融资融券：融资最多借到与自有资金等额，日息 0.05%，卖出款" +
                                 "优先还债；融券卖出冻结 50% 保证金（杠杆品种按保证金比例），" +
-                                "价格下跌盈利、上涨亏损，最多亏掉保证金。",
+                                "价格下跌盈利、上涨亏损，最多亏掉保证金。维持担保比例按（可用资金 + " +
+                                "持仓市值 + 融券保证金与浮盈）/（融资负债 + 融券市值）计算：" +
+                                "低于 150% 不能再新增融资融券并提示追保，低于 130% 会自动" +
+                                "卖出可卖持仓还债、买券还券，成交记录标注「强制平仓」。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -965,6 +1017,7 @@ private fun StockContent(
             marginDebt = state.marginDebt,
             shortMargin = state.shortMarginTotal(),
             shortPnl = state.shortPnl(now),
+            maintenanceRatio = state.maintenanceRatio(coins, now),
             unrealized = state.unrealizedPnl(now),
             dayPnl = state.dayPnl(now),
             costBasis = state.costBasis(),
@@ -1044,6 +1097,7 @@ private fun AccountCard(
     marginDebt: Int,
     shortMargin: Int,
     shortPnl: Int,
+    maintenanceRatio: Double?,
     unrealized: Int,
     dayPnl: Int,
     costBasis: Int,
@@ -1144,6 +1198,25 @@ private fun AccountCard(
                                     "${formatSignedCoins(shortPnl)} 金币",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = pnlColor(shortPnl),
+                            )
+                        }
+                        if (maintenanceRatio != null) {
+                            val low = maintenanceRatio < MARGIN_LIQUIDATION_RATIO
+                            val warn = maintenanceRatio < MARGIN_WARNING_RATIO
+                            Text(
+                                text = "维持担保比例 " +
+                                    String.format(
+                                        Locale.US,
+                                        "%.1f%%",
+                                        maintenanceRatio * 100,
+                                    ) + " · 追保 150% / 强平 130%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    low -> MaterialTheme.colorScheme.error
+                                    warn -> GOLD_COLOR
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = if (warn) FontWeight.SemiBold else FontWeight.Normal,
                             )
                         }
                     }
@@ -2684,14 +2757,17 @@ private fun TradeHistorySection(history: List<StockTrade>, now: Long) {
                 val asset = StockAsset.fromId(trade.assetId) ?: return@forEach
                 val isExpiry = trade.note.startsWith("到期")
                 val isDividend = trade.note == "现金分红"
+                val isForced = trade.note == "强制平仓"
                 val sideColor = when {
                     isExpiry || isDividend -> GOLD_COLOR
+                    isForced -> MaterialTheme.colorScheme.error
                     trade.isBuy -> UP_COLOR
                     else -> DOWN_COLOR
                 }
                 val sideText = when {
                     isExpiry -> "到期"
                     isDividend -> "分红"
+                    isForced -> "强平"
                     trade.note == "融券卖出" -> "融券"
                     trade.note == "买券还券" -> "还券"
                     else -> if (trade.isBuy) "买" else "卖"

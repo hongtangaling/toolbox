@@ -1603,6 +1603,14 @@ internal data class OrderSettlement(
  * 其中最优先的一档成交（价格改善）；卖出对称地看买盘。盘口某一侧因
  * 涨跌停被清空时没有对手盘，委托继续等待。
  */
+/** 强制卖出取买一；没有盘口时退回现价。 */
+private fun StockAsset.forceSellPrice(now: Long): Double =
+    orderBook(now)?.bids?.firstOrNull { it.quantity > 0 }?.price ?: priceAt(now)
+
+/** 强制买券取卖一；没有盘口时退回现价。 */
+private fun StockAsset.forceCoverPrice(now: Long): Double =
+    orderBook(now)?.asks?.firstOrNull { it.quantity > 0 }?.price ?: priceAt(now)
+
 private fun StockAsset.limitFillPrice(
     isBuy: Boolean,
     limitPrice: Double,
@@ -1680,6 +1688,17 @@ internal data class RepoSettlement(
     val days: Int,
 ) {
     val changed: Boolean get() = days > 0 || interest > 0
+}
+
+/** 一次强制平仓的结果；[sold] 与 [covered] 是给界面的成交摘要。 */
+internal data class ForceLiquidation(
+    val state: StockState,
+    val cashDelta: Int = 0,
+    val sold: List<String> = emptyList(),
+    val covered: List<String> = emptyList(),
+    val ratio: Double = 0.0,
+) {
+    val happened: Boolean get() = sold.isNotEmpty() || covered.isNotEmpty()
 }
 
 /** 一笔融券负债：卖出价、数量与冻结的保证金。 */
@@ -1764,6 +1783,8 @@ internal data class StockState(
     val repoAccruedDay: Long = 0L,
     /** 不足 1 金币的逆回购利息，留到下次累计。 */
     val repoCarry: Double = 0.0,
+    /** 上一次发出追保提示的北京时间交易日；0 表示没有待提示的风险。 */
+    val riskWarnDay: Long = 0L,
 ) {
     fun holding(asset: StockAsset): StockHolding? = holdings[asset.id]
 
@@ -1785,6 +1806,28 @@ internal data class StockState(
 
     /** 融券仓位当前占用的保证金加浮动盈亏。 */
     fun shortValue(now: Long): Int = shortMarginTotal() + shortPnl(now)
+
+    /** 按现价买回全部融券负债所需的市值。 */
+    fun shortLiability(now: Long): Int =
+        shorts.values.sumOf { position ->
+            val asset = StockAsset.fromId(position.assetId) ?: return@sumOf 0
+            (asset.priceAt(now) * asset.contractSize * position.quantity * asset.leverage)
+                .roundToInt()
+                .coerceAtLeast(0)
+        }
+
+    /**
+     * 维持担保比例 = 担保资产 / 负债。
+     *
+     * 担保资产包括可用资金、持仓市值，以及融券冻结的保证金和浮盈；负债包括
+     * 融资欠款与按现价计算的融券市值。没有负债时返回 null。
+     */
+    fun maintenanceRatio(coins: Int, now: Long): Double? {
+        val liability = marginDebt.toDouble() + shortLiability(now)
+        if (liability <= 0.0) return null
+        val assets = coins.coerceAtLeast(0) + marketValue(now) + shortValue(now)
+        return assets / liability
+    }
 
     /** 已被卖单占用、暂时不能再次卖出的数量。 */
     fun frozenSellQuantity(assetId: String): Int =
@@ -2033,6 +2076,10 @@ internal data class StockState(
         timeMillis: Long,
     ): TradeResult {
         if (!asset.marginEligible || quantity <= 0) return TradeResult(this)
+        // 担保比例低于追保线时，券商不再接受新的融资仓位。
+        if (maintenanceRatio(coins, timeMillis)?.let { it < MARGIN_WARNING_RATIO } == true) {
+            return TradeResult(this)
+        }
         val cost = asset.buyCost(quantity, price)
         if (cost <= 0) return TradeResult(this)
         if (cost <= coins) return buy(asset, quantity, price, coins, timeMillis)
@@ -2078,6 +2125,10 @@ internal data class StockState(
         timeMillis: Long,
     ): TradeResult {
         if (!asset.shortEligible || quantity <= 0) return TradeResult(this)
+        // 担保比例低于追保线时，不再新增融券负债。
+        if (maintenanceRatio(coins, timeMillis)?.let { it < MARGIN_WARNING_RATIO } == true) {
+            return TradeResult(this)
+        }
         val margin = asset.shortMarginRequired(quantity, price)
         if (margin <= 0 || margin > coins) return TradeResult(this)
         val old = shorts[asset.id]
@@ -2123,6 +2174,7 @@ internal data class StockState(
         quantity: Int,
         price: Double,
         timeMillis: Long,
+        note: String = "买券还券",
     ): TradeResult {
         val position = shorts[asset.id] ?: return TradeResult(this)
         val count = quantity.coerceIn(0, position.quantity)
@@ -2154,7 +2206,7 @@ internal data class StockState(
             amount = (price * asset.contractSize * count).roundToInt(),
             fee = 0,
             tax = 0,
-            note = "买券还券",
+            note = note,
         )
         return TradeResult(
             state = copy(
@@ -2281,6 +2333,7 @@ internal data class StockState(
         quantity: Int,
         price: Double,
         timeMillis: Long,
+        note: String = "",
     ): TradeResult {
         val holding = holdings[asset.id] ?: return TradeResult(this)
         if (asset.isOption && asset.optionExpired(timeMillis)) return TradeResult(this)
@@ -2315,6 +2368,7 @@ internal data class StockState(
             amount = amount,
             fee = commission,
             tax = tax,
+            note = note,
         )
         // 卖出款优先归还融资负债，剩余部分才回到可用资金。
         val repay = minOf(proceeds, marginDebt)
@@ -2331,6 +2385,79 @@ internal data class StockState(
             coinDelta = proceeds - repay,
             quantity = count,
         )
+    }
+
+    /**
+     * 维持担保比例跌破 130% 时强制平仓。
+     *
+     * 先按市值从大到小卖出当天可卖的担保品归还融资，再买券还券了结融券
+     * 负债；停牌或 T+1 锁定中的持仓无法卖出，只能等下一个交易时段。
+     * 卖出价取买一，买券价取卖一，尽量贴近真实强平的成交滑点。
+     */
+    fun forceLiquidate(coins: Int, now: Long): ForceLiquidation {
+        val startRatio = maintenanceRatio(coins, now) ?: return ForceLiquidation(this)
+        if (startRatio >= MARGIN_LIQUIDATION_RATIO) {
+            return ForceLiquidation(this, ratio = startRatio)
+        }
+        var state = this
+        var available = coins.coerceAtLeast(0)
+        var cashDelta = 0
+        val sold = ArrayList<String>()
+        val covered = ArrayList<String>()
+        val day = beijingDayIndex(now)
+
+        if (marginDebt > 0) {
+            val candidates = state.holdings.values.sortedByDescending { holding ->
+                val asset = StockAsset.fromId(holding.assetId)
+                    ?: return@sortedByDescending 0
+                holding.marketValue(asset, asset.priceAt(now))
+            }
+            for (holding in candidates) {
+                if (state.marginDebt <= 0) break
+                val asset = StockAsset.fromId(holding.assetId) ?: continue
+                // 停牌或当天买入被 T+1 锁定的持仓无法强平。
+                if (!asset.marketState(now).isOpen) continue
+                val sellable = state.holding(asset)?.sellable(asset, day) ?: 0
+                if (sellable <= 0) continue
+                val price = asset.forceSellPrice(now)
+                val gap = (state.marginDebt - available).coerceAtLeast(0)
+                if (gap <= 0) break
+                val unit = (price * asset.contractSize).coerceAtLeast(asset.tickSize)
+                val count = ((gap / unit).toInt() + 1).coerceIn(1, sellable)
+                val result = state.sell(asset, count, price, now, note = "强制平仓")
+                if (!result.executed) continue
+                state = result.state
+                available += result.coinDelta
+                cashDelta += result.coinDelta
+                sold += "${asset.displayName} ${result.quantity}${asset.unit} " +
+                    "@ ${asset.priceText(price)}"
+            }
+        }
+
+        // 融资处理完仍有融券敞口且比例未恢复时，强制买券还券。
+        val afterMargin = state.maintenanceRatio(available, now)
+        if (afterMargin != null && afterMargin < MARGIN_LIQUIDATION_RATIO) {
+            state.shorts.keys.toList().forEach { assetId ->
+                val position = state.shorts[assetId] ?: return@forEach
+                val asset = StockAsset.fromId(assetId) ?: return@forEach
+                if (!asset.marketState(now).isOpen) return@forEach
+                val price = asset.forceCoverPrice(now)
+                val result = state.coverShort(
+                    asset = asset,
+                    quantity = position.quantity,
+                    price = price,
+                    timeMillis = now,
+                    note = "强制平仓",
+                )
+                if (!result.executed) return@forEach
+                state = result.state
+                available += result.coinDelta
+                cashDelta += result.coinDelta
+                covered += "${asset.displayName} ${result.quantity}${asset.unit} " +
+                    "@ ${asset.priceText(price)}"
+            }
+        }
+        return ForceLiquidation(state, cashDelta, sold, covered, startRatio)
     }
 }
 
@@ -2351,6 +2478,12 @@ internal const val STAMP_DUTY_RATE = 0.0005
 
 /** 融资年化利息约 18.25%，折算成每日 0.05%。 */
 internal const val MARGIN_DAILY_RATE = 0.0005
+
+/** 维持担保比例的追保警戒线：低于 150% 不再新增融资融券。 */
+internal const val MARGIN_WARNING_RATIO = 1.5
+
+/** 维持担保比例的强制平仓线：低于 130% 由模拟券商卖出担保品。 */
+internal const val MARGIN_LIQUIDATION_RATIO = 1.3
 
 /** 最多保留的成交记录数量。 */
 internal const val MAX_TRADE_HISTORY = 50
