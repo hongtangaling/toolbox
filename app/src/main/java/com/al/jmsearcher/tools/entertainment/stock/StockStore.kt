@@ -55,6 +55,7 @@ internal fun encodeStockState(state: StockState): String {
                 put("avgPrice", holding.avgPrice)
                 put("todayBought", holding.todayBought)
                 put("boughtDay", holding.boughtDay)
+                if (holding.expiry > 0L) put("expiry", holding.expiry)
             },
         )
     }
@@ -70,6 +71,34 @@ internal fun encodeStockState(state: StockState): String {
                 put("amount", trade.amount)
                 put("fee", trade.fee)
                 put("tax", trade.tax)
+                if (trade.note.isNotBlank()) put("note", trade.note)
+            },
+        )
+    }
+    val orders = JSONArray()
+    state.orders.take(MAX_PENDING_ORDERS).forEach { order ->
+        orders.put(
+            JSONObject().apply {
+                put("id", order.id)
+                put("asset", order.assetId)
+                put("buy", order.isBuy)
+                put("quantity", order.quantity)
+                put("limitPrice", order.limitPrice)
+                put("placedAt", order.placedAt)
+                put("validUntil", order.validUntil)
+                put("frozenCoins", order.frozenCoins)
+            },
+        )
+    }
+    val shorts = JSONArray()
+    state.shorts.values.forEach { position ->
+        shorts.put(
+            JSONObject().apply {
+                put("asset", position.assetId)
+                put("quantity", position.quantity)
+                put("avgPrice", position.avgPrice)
+                put("marginCoins", position.marginCoins)
+                put("openedAt", position.openedAt)
             },
         )
     }
@@ -78,6 +107,12 @@ internal fun encodeStockState(state: StockState): String {
         put("realizedCoins", state.realizedCoins)
         put("holdings", holdings)
         put("history", history)
+        put("orders", orders)
+        put("shorts", shorts)
+        put("marginDebt", state.marginDebt)
+        put("marginDay", state.marginDay)
+        put("repoAccruedDay", state.repoAccruedDay)
+        put("repoCarry", state.repoCarry)
     }.toString()
 }
 
@@ -101,6 +136,7 @@ internal fun decodeStockState(raw: String?): StockState {
                     todayBought = item.optInt("todayBought", 0)
                         .coerceIn(0, quantity),
                     boughtDay = item.optLong("boughtDay", Long.MIN_VALUE),
+                    expiry = item.optLong("expiry", 0L).coerceAtLeast(0L),
                 )
             }
         }
@@ -123,14 +159,75 @@ internal fun decodeStockState(raw: String?): StockState {
                     amount = item.optInt("amount", 0).coerceAtLeast(0),
                     fee = item.optInt("fee", 0).coerceAtLeast(0),
                     tax = item.optInt("tax", 0).coerceAtLeast(0),
+                    note = item.optString("note").take(24),
                 )
             }
         }
+        val orders = ArrayList<StockOrder>()
+        val orderArray = json.optJSONArray("orders")
+        if (orderArray != null) {
+            for (index in 0 until orderArray.length()) {
+                if (orders.size >= MAX_PENDING_ORDERS) break
+                val item = orderArray.optJSONObject(index) ?: continue
+                val asset = StockAsset.fromId(item.optString("asset")) ?: continue
+                val quantity = item.optInt("quantity", 0)
+                val limitPrice = item.optDouble("limitPrice", 0.0)
+                val placedAt = item.optLong("placedAt", 0L)
+                val validUntil = item.optLong("validUntil", 0L)
+                if (quantity <= 0 || limitPrice <= 0.0) continue
+                if (placedAt <= 0L || validUntil <= placedAt) continue
+                val isBuy = item.optBoolean("buy", true)
+                orders += StockOrder(
+                    id = item.optLong("id", placedAt),
+                    assetId = asset.id,
+                    isBuy = isBuy,
+                    quantity = quantity,
+                    limitPrice = limitPrice,
+                    placedAt = placedAt,
+                    validUntil = validUntil,
+                    frozenCoins = if (isBuy) {
+                        item.optInt("frozenCoins", 0).coerceAtLeast(0)
+                    } else {
+                        0
+                    },
+                )
+            }
+        }
+        val shorts = LinkedHashMap<String, ShortPosition>()
+        val shortArray = json.optJSONArray("shorts")
+        if (shortArray != null) {
+            for (index in 0 until shortArray.length()) {
+                val item = shortArray.optJSONObject(index) ?: continue
+                val asset = StockAsset.fromId(item.optString("asset")) ?: continue
+                val quantity = item.optInt("quantity", 0)
+                val avgPrice = item.optDouble("avgPrice", 0.0)
+                val marginCoins = item.optInt("marginCoins", 0)
+                if (quantity <= 0 || avgPrice <= 0.0 || marginCoins <= 0) continue
+                shorts[asset.id] = ShortPosition(
+                    assetId = asset.id,
+                    quantity = quantity,
+                    avgPrice = avgPrice,
+                    marginCoins = marginCoins,
+                    openedAt = item.optLong("openedAt", 0L),
+                )
+            }
+        }
+        val marginDebt = json.optInt("marginDebt", 0).coerceAtLeast(0)
         StockState(
             holdings = holdings,
             trades = json.optInt("trades", 0).coerceAtLeast(0),
             realizedCoins = json.optInt("realizedCoins", 0),
             history = history,
+            orders = orders,
+            marginDebt = marginDebt,
+            marginDay = if (marginDebt > 0) {
+                json.optLong("marginDay", 0L).coerceAtLeast(0L)
+            } else {
+                0L
+            },
+            shorts = shorts,
+            repoAccruedDay = json.optLong("repoAccruedDay", 0L).coerceAtLeast(0L),
+            repoCarry = json.optDouble("repoCarry", 0.0).coerceIn(0.0, 1.0),
         )
     }.getOrDefault(StockState())
 }

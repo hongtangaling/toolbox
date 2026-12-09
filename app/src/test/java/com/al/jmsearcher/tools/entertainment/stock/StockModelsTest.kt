@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class StockModelsTest {
 
@@ -462,6 +463,124 @@ class StockModelsTest {
     }
 
     @Test
+    fun `限价买入触及委托价后按现价成交并退回差额`() {
+        val current = asset.priceAt(TEST_NOW)
+        val limitPrice = current + 5.0
+        val frozen = asset.buyCost(10, limitPrice)
+        val settlement = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = 10,
+                    limitPrice = limitPrice,
+                    frozenCoins = frozen,
+                ),
+            ),
+        ).matchOrders(TEST_NOW)
+
+        assertTrue(settlement.changed)
+        assertTrue(settlement.state.orders.isEmpty())
+        assertEquals(10, settlement.state.quantity(asset))
+        val fill = settlement.fills.single()
+        assertEquals(current, fill.price, 0.0)
+        assertEquals(frozen - asset.buyCost(10, fill.price), settlement.cashDelta)
+        assertTrue(settlement.cashDelta > 0)
+    }
+
+    @Test
+    fun `限价卖出触及委托价后成交并到账`() {
+        val bought = StockState()
+            .buy(asset, quantity = 10, price = 20.0, availableCoins = 10_000, timeMillis = TEST_NOW - DAY_MILLIS)
+            .state
+        val current = asset.priceAt(TEST_NOW)
+        val settlement = bought.copy(
+            orders = listOf(
+                order(
+                    isBuy = false,
+                    quantity = 10,
+                    limitPrice = (current - 1.0).coerceAtLeast(0.01),
+                ),
+            ),
+        ).matchOrders(TEST_NOW)
+
+        assertTrue(settlement.changed)
+        assertTrue(settlement.state.holdings.isEmpty())
+        val fill = settlement.fills.single()
+        assertEquals(10, fill.quantity)
+        assertEquals(current, fill.price, 0.0)
+        assertTrue(settlement.cashDelta > 0)
+    }
+
+    @Test
+    fun `限价买入未触价在收盘后自动撤单并退回冻结金币`() {
+        val frozen = asset.buyCost(5, 1.0)
+        val settlement = StockState(
+            orders = listOf(
+                order(isBuy = true, quantity = 5, limitPrice = 1.0, frozenCoins = frozen),
+            ),
+        ).matchOrders(dayAt(0, 15, 30))
+
+        assertTrue(settlement.fills.isEmpty())
+        assertEquals(1, settlement.expired.size)
+        assertTrue(settlement.state.orders.isEmpty())
+        assertEquals(frozen, settlement.cashDelta)
+    }
+
+    @Test
+    fun `限价卖出数量超过可卖时只成交可卖部分`() {
+        val bought = StockState()
+            .buy(asset, quantity = 3, price = 20.0, availableCoins = 10_000, timeMillis = TEST_NOW - DAY_MILLIS)
+            .state
+        val settlement = bought.copy(
+            orders = listOf(order(isBuy = false, quantity = 10, limitPrice = 0.01)),
+        ).matchOrders(TEST_NOW)
+
+        assertEquals(3, settlement.fills.single().quantity)
+        assertTrue(settlement.state.holdings.isEmpty())
+    }
+
+    @Test
+    fun `补算离开期间的行情可以成交限价单`() {
+        val limitPrice = asset.previousClosePrice(TEST_NOW) * (1.0 + asset.dailyLimit)
+        val frozen = asset.buyCost(10, limitPrice)
+        val settlement = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = 10,
+                    limitPrice = limitPrice,
+                    frozenCoins = frozen,
+                ),
+            ),
+        ).matchOrders(TEST_NOW + 5 * MINUTE, backfill = true)
+
+        assertEquals(10, settlement.state.quantity(asset))
+        assertTrue(settlement.fills.single().timeMillis <= TEST_NOW + 5 * MINUTE)
+    }
+
+    @Test
+    fun `限价委托有效期按交易日收盘计算`() {
+        assertEquals(dayAt(0, 15, 0), StockMarket.CN.orderValidUntil(TEST_NOW))
+        assertEquals(dayAt(1, 15, 0), StockMarket.CN.orderValidUntil(dayAt(0, 16, 0)))
+        assertEquals(dayAt(7, 15, 0), StockMarket.CN.orderValidUntil(dayAt(5, 10, 0)))
+        assertEquals(dayAt(1, 4, 0), StockMarket.US.orderValidUntil(TEST_NOW))
+    }
+
+    @Test
+    fun `限价委托随存档一起保存`() {
+        val order = order(
+            isBuy = true,
+            quantity = 4,
+            limitPrice = 19.0,
+            frozenCoins = asset.buyCost(4, 19.0),
+        )
+        val state = StockState(orders = listOf(order))
+        val restored = decodeStockState(encodeStockState(state))
+        assertEquals(state, restored)
+        assertEquals(order, restored.orders.single())
+    }
+
+    @Test
     fun `价格与金额格式化`() {
         assertEquals("18.60", formatPrice(18.6))
         assertEquals("118.200", StockAsset.CB_SPRING.priceText(118.2))
@@ -478,6 +597,229 @@ class StockModelsTest {
         assertEquals("0 分钟", formatCountdown(0))
         assertEquals("1 天 2 小时", formatCountdown((24 + 2) * 60 * MINUTE))
     }
+
+    @Test
+    fun `外汇交易时段覆盖周一早晨到周六早晨`() {
+        val fx = StockMarket.FX
+        assertEquals(MarketPhase.OPEN, fx.statusAt(TEST_NOW).phase)
+        // 周六凌晨仍在周五开始的连续交易时段里。
+        assertEquals(
+            MarketPhase.OPEN,
+            fx.statusAt(TEST_NOW + 4 * DAY_MILLIS + 16 * HOUR).phase,
+        )
+        assertEquals(
+            MarketPhase.WEEKEND,
+            fx.statusAt(TEST_NOW + 5 * DAY_MILLIS).phase,
+        )
+        // 下周一开盘前处于已收盘状态。
+        assertEquals(
+            MarketPhase.CLOSED,
+            fx.statusAt(TEST_NOW + 7 * DAY_MILLIS - 6 * HOUR).phase,
+        )
+    }
+
+    @Test
+    fun `外汇按合约乘数与杠杆计算保证金和盈亏`() {
+        val fx = StockAsset.FX_EURUSD
+        val price = fx.priceAt(TEST_NOW)
+        assertEquals(10, fx.contractSize)
+        assertEquals(10, fx.leverage)
+        assertEquals((price * 10 * 0.1 * 2).roundToInt(), fx.buyAmount(2, price))
+
+        val bought = StockState().buy(fx, 2, price, 10_000, TEST_NOW)
+        assertTrue(bought.executed)
+        val holding = bought.state.holding(fx)!!
+        assertEquals((price * 2).roundToInt(), holding.costBasis(fx))
+        assertEquals(20, holding.unrealizedPnl(fx, price + 0.1))
+        assertFalse(fx.tPlusOne)
+        assertEquals(0.0, fx.dailyLimit, 0.0)
+    }
+
+    @Test
+    fun `B股沿用A股交易规则并按金币折算`() {
+        val b = StockAsset.B_SH_CLOUD
+        assertEquals(StockMarket.CN, b.exchange)
+        assertTrue(b.tPlusOne)
+        assertEquals(0.10, b.dailyLimit, 0.0)
+        assertTrue(b.stampDutyApplicable)
+        assertTrue(b.priceAt(TEST_NOW) > 0.0)
+    }
+
+    @Test
+    fun `期权按内在价值加时间价值定价且到期只剩内在价值`() {
+        val call = StockAsset.OPT_CALL_410
+        val expiry = call.optionExpiryAt(TEST_NOW)
+        assertEquals(dayAt(9, 15, 0), expiry)
+
+        val intrinsicNow = call.optionIntrinsicAt(TEST_NOW)
+        assertTrue(call.priceAt(TEST_NOW) >= intrinsicNow)
+        assertEquals(intrinsicNow, call.priceAt(expiry), 0.001)
+
+        // 到期后不再接受新开仓。
+        assertFalse(StockState().buy(call, 1, 0.1, 10_000, expiry).executed)
+    }
+
+    @Test
+    fun `期权到期按内在价值自动结算`() {
+        val call = StockAsset.OPT_CALL_410
+        val expiry = call.optionExpiryAt(TEST_NOW)
+        val bought = StockState()
+            .buy(call, 2, call.priceAt(TEST_NOW), 10_000, TEST_NOW)
+            .state
+        assertFalse(bought.settleExpiredOptions(expiry - MINUTE).changed)
+
+        val settlement = bought.settleExpiredOptions(expiry)
+        assertTrue(settlement.changed)
+        assertTrue(settlement.state.holdings.isEmpty())
+        val expected = (call.optionIntrinsicAt(expiry) * 100 * 2).roundToInt()
+        assertEquals(expected, settlement.cashDelta)
+        assertEquals(2, settlement.expired.single().quantity)
+        assertEquals(
+            if (expected > 0) "到期行权" else "到期作废",
+            settlement.state.history.first().note,
+        )
+    }
+
+    @Test
+    fun `融资买入借款计入负债且卖出优先还款`() {
+        val bought = StockState().buyOnMargin(
+            asset = asset,
+            quantity = 10,
+            price = 20.0,
+            coins = 100,
+            timeMillis = TEST_NOW,
+        )
+        assertTrue(bought.executed)
+        assertEquals(-100, bought.coinDelta)
+        assertEquals(100, bought.state.marginDebt)
+        assertEquals(10, bought.state.quantity(asset))
+
+        val sold = bought.state.sell(asset, 10, 20.0, NEXT_DAY)
+        assertTrue(sold.executed)
+        assertEquals(100, sold.coinDelta)
+        assertEquals(0, sold.state.marginDebt)
+    }
+
+    @Test
+    fun `融资利息按天计入负债`() {
+        val state = StockState(
+            marginDebt = 1_000,
+            marginDay = beijingDayIndex(TEST_NOW),
+        )
+        assertEquals(0, state.accrueMarginInterest(TEST_NOW + HOUR).interest)
+
+        val settled = state.accrueMarginInterest(TEST_NOW + 3 * DAY_MILLIS)
+        assertEquals(2, settled.interest)
+        assertEquals(1_002, settled.state.marginDebt)
+        assertEquals(beijingDayIndex(TEST_NOW + 3 * DAY_MILLIS), settled.state.marginDay)
+    }
+
+    @Test
+    fun `融券卖出冻结保证金并随价格下跌盈利`() {
+        val sold = StockState().shortSell(asset, 10, 20.0, coins = 1_000, TEST_NOW)
+        assertTrue(sold.executed)
+        assertEquals(-100, sold.coinDelta)
+        val position = sold.state.shortPosition(asset)!!
+        assertEquals(10, position.quantity)
+        assertEquals(100, position.marginCoins)
+        assertEquals(20, position.pnl(asset, 18.0))
+
+        val covered = sold.state.coverShort(asset, 10, 18.0, NEXT_DAY)
+        assertEquals(120, covered.coinDelta)
+        assertTrue(covered.state.shorts.isEmpty())
+        assertEquals(20, covered.state.realizedCoins)
+    }
+
+    @Test
+    fun `融券上涨最多亏掉保证金`() {
+        val sold = StockState().shortSell(asset, 10, 20.0, coins = 1_000, TEST_NOW).state
+        val position = sold.shortPosition(asset)!!
+        assertEquals(-100, position.pnl(asset, 100.0))
+
+        val covered = sold.coverShort(asset, 10, 100.0, NEXT_DAY)
+        assertEquals(0, covered.coinDelta)
+        assertEquals(-100, covered.state.realizedCoins)
+        assertTrue(covered.state.shorts.isEmpty())
+    }
+
+    @Test
+    fun `国债逆回购价格固定并按日累计利息`() {
+        val repo = StockAsset.REPO_GC001
+        assertEquals(10.0, repo.priceAt(TEST_NOW + 5 * HOUR), 0.0)
+        val bought = StockState()
+            .buy(repo, 100, repo.priceAt(TEST_NOW), 2_000, TEST_NOW)
+            .state
+        assertEquals(beijingDayIndex(TEST_NOW), bought.repoAccruedDay)
+
+        val oneDay = bought.settleRepoInterest(TEST_NOW + DAY_MILLIS)
+        assertEquals(0, oneDay.interest)
+        assertEquals(1000 * 0.018 / 365.0, oneDay.state.repoCarry, 0.01)
+
+        val month = bought.settleRepoInterest(TEST_NOW + 30 * DAY_MILLIS)
+        assertEquals(1, month.interest)
+        assertEquals(0.479, month.state.repoCarry, 0.01)
+    }
+
+    @Test
+    fun `期权融资融券与逆回购状态随存档保存`() {
+        val call = StockAsset.OPT_CALL_410
+        val state = StockState(
+            holdings = mapOf(
+                call.id to StockHolding(
+                    assetId = call.id,
+                    quantity = 2,
+                    avgPrice = 0.12,
+                    expiry = call.optionExpiryAt(TEST_NOW),
+                ),
+            ),
+            history = listOf(
+                StockTrade(
+                    timeMillis = TEST_NOW,
+                    assetId = call.id,
+                    isBuy = true,
+                    quantity = 2,
+                    price = 0.12,
+                    amount = 24,
+                    fee = 0,
+                    tax = 0,
+                    note = "融资买入",
+                ),
+            ),
+            marginDebt = 120,
+            marginDay = beijingDayIndex(TEST_NOW),
+            shorts = mapOf(
+                asset.id to ShortPosition(
+                    assetId = asset.id,
+                    quantity = 5,
+                    avgPrice = 20.0,
+                    marginCoins = 50,
+                    openedAt = TEST_NOW,
+                ),
+            ),
+            repoAccruedDay = beijingDayIndex(TEST_NOW),
+            repoCarry = 0.4,
+        )
+        val restored = decodeStockState(encodeStockState(state))
+        assertEquals(state, restored)
+    }
+
+    private fun order(
+        isBuy: Boolean,
+        quantity: Int,
+        limitPrice: Double,
+        placedAt: Long = TEST_NOW,
+        validUntil: Long = dayAt(0, 15, 0),
+        frozenCoins: Int = 0,
+    ): StockOrder = StockOrder(
+        id = placedAt,
+        assetId = asset.id,
+        isBuy = isBuy,
+        quantity = quantity,
+        limitPrice = limitPrice,
+        placedAt = placedAt,
+        validUntil = validUntil,
+        frozenCoins = frozenCoins,
+    )
 
     private companion object {
         /** 2024-01-15 周一 10:00（北京时间），A 股正在交易。 */

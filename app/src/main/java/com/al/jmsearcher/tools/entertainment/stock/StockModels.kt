@@ -1,9 +1,14 @@
 package com.al.jmsearcher.tools.entertainment.stock
 
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * 模拟股市里可以交易的品种类别。
@@ -17,6 +22,9 @@ internal enum class AssetCategory(val label: String) {
     FUTURES("期货"),
     METAL("贵金属"),
     REIT("REITs"),
+    FOREX("外汇"),
+    OPTION("期权"),
+    REPO("逆回购"),
 }
 
 /**
@@ -63,6 +71,11 @@ internal enum class StockMarket(
         label = "美股",
         scheduleText = "北京时间 21:30–次日 04:00（夏令时约提前 1 小时）",
         sessions = listOf(MarketSession(1_290, 390)),
+    ),
+    FX(
+        label = "外汇",
+        scheduleText = "周一 06:00 – 周六 06:00 连续交易（北京时间）",
+        sessions = listOf(MarketSession(360, 1_440)),
     ),
     ;
 
@@ -258,6 +271,12 @@ internal data class DailyBar(
  *
  * [dailyLimit] 为涨跌停幅度（0 表示不设限），[tPlusOne] 表示当日买入
  * 次日才能卖出，和 A 股、股票 ETF、REITs 的规则一致。
+ *
+ * [contractSize] 是每 1 个交易单位包含的标的数量：期权 1 张对应 100 份
+ * 标的，外汇 1 手对应 10 单位货币；股票、基金等品种为 1。
+ * [marginEligible] / [shortEligible] 表示能否融资买入、融券卖出。
+ * 期权用 [optionStrike] / [optionIsCall] 描述行权价与方向，当月到期后
+ * 自动结算；逆回购用 [annualRate] 表示模拟年化利率。
  */
 internal enum class StockAsset(
     val id: String,
@@ -274,6 +293,13 @@ internal enum class StockAsset(
     val dailyLimit: Double,
     val tPlusOne: Boolean,
     val leverage: Int = 1,
+    val contractSize: Int = 1,
+    val marginEligible: Boolean = false,
+    val shortEligible: Boolean = false,
+    val optionStrike: Double? = null,
+    val optionIsCall: Boolean = true,
+    val optionUnderlyingId: String? = null,
+    val annualRate: Double = 0.0,
 ) {
     ETF_300(
         id = "etf300",
@@ -286,9 +312,11 @@ internal enum class StockAsset(
         volatility = 0.012,
         riskLabel = "中低",
         unit = "份",
-        note = "一篮子大盘蓝筹，波动相对平稳；T+1",
+        note = "一篮子大盘蓝筹，波动相对平稳；T+1，可融资融券",
         dailyLimit = 0.10,
         tPlusOne = true,
+        marginEligible = true,
+        shortEligible = true,
     ),
     QDII_TECH(
         id = "qdii_tech",
@@ -316,9 +344,11 @@ internal enum class StockAsset(
         volatility = 0.030,
         riskLabel = "中",
         unit = "股",
-        note = "虚构的消费电子公司，1 股起买；T+1",
+        note = "虚构的消费电子公司，1 股起买；T+1，可融资融券",
         dailyLimit = 0.10,
         tPlusOne = true,
+        marginEligible = true,
+        shortEligible = true,
     ),
     A_CHANGFENG(
         id = "a_changfeng",
@@ -331,9 +361,11 @@ internal enum class StockAsset(
         volatility = 0.034,
         riskLabel = "中",
         unit = "股",
-        note = "虚构的高端制造企业，周期波动明显；T+1",
+        note = "虚构的高端制造企业，周期波动明显；T+1，可融资融券",
         dailyLimit = 0.10,
         tPlusOne = true,
+        marginEligible = true,
+        shortEligible = true,
     ),
     STAR_CHIP(
         id = "star_chip",
@@ -346,9 +378,11 @@ internal enum class StockAsset(
         volatility = 0.055,
         riskLabel = "高",
         unit = "股",
-        note = "虚构的半导体题材，涨跌幅上限 20%；T+1",
+        note = "虚构的半导体题材，涨跌幅上限 20%；T+1，可融资融券",
         dailyLimit = 0.20,
         tPlusOne = true,
+        marginEligible = true,
+        shortEligible = true,
     ),
     HK_HARBOR(
         id = "hk_harbor",
@@ -441,18 +475,243 @@ internal enum class StockAsset(
         dailyLimit = 0.10,
         tPlusOne = true,
     ),
+    B_SH_CLOUD(
+        id = "b_sh_cloud",
+        displayName = "云帆航运B",
+        ticker = "SIMB01",
+        market = "B股·沪市",
+        exchange = StockMarket.CN,
+        category = AssetCategory.STOCK,
+        basePrice = 6.30,
+        volatility = 0.028,
+        riskLabel = "中",
+        unit = "股",
+        note = "美元计价的沪市 B 股，模拟盘按 1:7 折算成金币；T+1",
+        dailyLimit = 0.10,
+        tPlusOne = true,
+    ),
+    B_SZ_FOOD(
+        id = "b_sz_food",
+        displayName = "南岭食品B",
+        ticker = "SIMB02",
+        market = "B股·深市",
+        exchange = StockMarket.CN,
+        category = AssetCategory.STOCK,
+        basePrice = 5.60,
+        volatility = 0.026,
+        riskLabel = "中",
+        unit = "股",
+        note = "港币计价的深市 B 股，模拟盘按 1:0.9 折算成金币；T+1",
+        dailyLimit = 0.10,
+        tPlusOne = true,
+    ),
+    FX_EURUSD(
+        id = "fx_eurusd",
+        displayName = "欧元/美元",
+        ticker = "EURUSD",
+        market = "外汇·即期",
+        exchange = StockMarket.FX,
+        category = AssetCategory.FOREX,
+        basePrice = 7.60,
+        volatility = 0.018,
+        riskLabel = "极高",
+        unit = "手",
+        note = "10× 杠杆，1 手 = 10 单位；周一 06:00 至周六 06:00 连续交易，支持做空",
+        dailyLimit = 0.0,
+        tPlusOne = false,
+        leverage = 10,
+        contractSize = 10,
+        shortEligible = true,
+    ),
+    FX_USDJPY(
+        id = "fx_usdjpy",
+        displayName = "美元/日元",
+        ticker = "USDJPY",
+        market = "外汇·即期",
+        exchange = StockMarket.FX,
+        category = AssetCategory.FOREX,
+        basePrice = 4.90,
+        volatility = 0.015,
+        riskLabel = "极高",
+        unit = "手",
+        note = "10× 杠杆，1 手 = 10 单位；连续交易，支持做空",
+        dailyLimit = 0.0,
+        tPlusOne = false,
+        leverage = 10,
+        contractSize = 10,
+        shortEligible = true,
+    ),
+    FX_GBPUSD(
+        id = "fx_gbpusd",
+        displayName = "英镑/美元",
+        ticker = "GBPUSD",
+        market = "外汇·即期",
+        exchange = StockMarket.FX,
+        category = AssetCategory.FOREX,
+        basePrice = 9.10,
+        volatility = 0.022,
+        riskLabel = "极高",
+        unit = "手",
+        note = "10× 杠杆，1 手 = 10 单位；波动较大，支持做空",
+        dailyLimit = 0.0,
+        tPlusOne = false,
+        leverage = 10,
+        contractSize = 10,
+        shortEligible = true,
+    ),
+    OPT_CALL_410(
+        id = "opt_call_410",
+        displayName = "300ETF购4.10",
+        ticker = "SIMC410",
+        market = "股票期权·认购",
+        exchange = StockMarket.CN,
+        category = AssetCategory.OPTION,
+        basePrice = 0.10,
+        volatility = 0.0,
+        riskLabel = "极高",
+        unit = "张",
+        note = "以沪深300ETF 为标的的认购期权，1 张 = 100 份；当月第四个周三 15:00 到期",
+        dailyLimit = 0.0,
+        tPlusOne = false,
+        contractSize = 100,
+        optionStrike = 4.10,
+        optionIsCall = true,
+        optionUnderlyingId = "etf300",
+    ),
+    OPT_PUT_410(
+        id = "opt_put_410",
+        displayName = "300ETF沽4.10",
+        ticker = "SIMP410",
+        market = "股票期权·认沽",
+        exchange = StockMarket.CN,
+        category = AssetCategory.OPTION,
+        basePrice = 0.10,
+        volatility = 0.0,
+        riskLabel = "极高",
+        unit = "张",
+        note = "以沪深300ETF 为标的的认沽期权，1 张 = 100 份；当月到期结算",
+        dailyLimit = 0.0,
+        tPlusOne = false,
+        contractSize = 100,
+        optionStrike = 4.10,
+        optionIsCall = false,
+        optionUnderlyingId = "etf300",
+    ),
+    OPT_CALL_430(
+        id = "opt_call_430",
+        displayName = "300ETF购4.30",
+        ticker = "SIMC430",
+        market = "股票期权·认购",
+        exchange = StockMarket.CN,
+        category = AssetCategory.OPTION,
+        basePrice = 0.05,
+        volatility = 0.0,
+        riskLabel = "极高",
+        unit = "张",
+        note = "虚值认购期权，权利金低但到期归零概率高；1 张 = 100 份",
+        dailyLimit = 0.0,
+        tPlusOne = false,
+        contractSize = 100,
+        optionStrike = 4.30,
+        optionIsCall = true,
+        optionUnderlyingId = "etf300",
+    ),
+    OPT_PUT_390(
+        id = "opt_put_390",
+        displayName = "300ETF沽3.90",
+        ticker = "SIMP390",
+        market = "股票期权·认沽",
+        exchange = StockMarket.CN,
+        category = AssetCategory.OPTION,
+        basePrice = 0.05,
+        volatility = 0.0,
+        riskLabel = "极高",
+        unit = "张",
+        note = "虚值认沽期权，用于对冲下跌；1 张 = 100 份",
+        dailyLimit = 0.0,
+        tPlusOne = false,
+        contractSize = 100,
+        optionStrike = 3.90,
+        optionIsCall = false,
+        optionUnderlyingId = "etf300",
+    ),
+    REPO_GC001(
+        id = "repo_gc001",
+        displayName = "国债逆回购 GC001",
+        ticker = "SIMGC1",
+        market = "国债逆回购",
+        exchange = StockMarket.CN,
+        category = AssetCategory.REPO,
+        basePrice = 10.0,
+        volatility = 0.0,
+        riskLabel = "极低",
+        unit = "份",
+        note = "10 金币/份，按年化 1.8% 每日计息，随时可赎回（模拟）",
+        dailyLimit = 0.0,
+        tPlusOne = false,
+        annualRate = 0.018,
+    ),
+    REPO_GC007(
+        id = "repo_gc007",
+        displayName = "国债逆回购 GC007",
+        ticker = "SIMGC7",
+        market = "国债逆回购",
+        exchange = StockMarket.CN,
+        category = AssetCategory.REPO,
+        basePrice = 10.0,
+        volatility = 0.0,
+        riskLabel = "极低",
+        unit = "份",
+        note = "10 金币/份，按年化 2.4% 每日计息，随时可赎回（模拟）",
+        dailyLimit = 0.0,
+        tPlusOne = false,
+        annualRate = 0.024,
+    ),
     ;
 
-    /** 保证金比例：1 倍杠杆是全额，3 倍杠杆只占用三分之一的资金。 */
+    /** 保证金比例：1 倍杠杆是全额，10 倍杠杆只占用十分之一的资金。 */
     val marginRatio: Double get() = 1.0 / leverage
 
-    /** 转债报价保留三位小数，其余保留两位。 */
+    /** 转债、期权保留三位小数，外汇保留四位，其余保留两位。 */
     val priceDecimals: Int
-        get() = if (category == AssetCategory.BOND) 3 else 2
+        get() = when (category) {
+            AssetCategory.BOND, AssetCategory.OPTION -> 3
+            AssetCategory.FOREX -> 4
+            else -> 2
+        }
 
     /** A 股股票卖出才收印花税，基金、转债、REITs 和境外股票都不收。 */
     val stampDutyApplicable: Boolean
         get() = exchange == StockMarket.CN && category == AssetCategory.STOCK
+
+    val isOption: Boolean get() = category == AssetCategory.OPTION
+
+    val isRepo: Boolean get() = category == AssetCategory.REPO
+
+    /** 期权是否已过当月到期时点。 */
+    fun optionExpired(now: Long): Boolean =
+        isOption && now >= optionExpiryAt(now)
+
+    /** 融券保证金比例：无杠杆品种收 50%，杠杆品种沿用杠杆保证金比例。 */
+    val shortMarginRatio: Double
+        get() = if (leverage > 1) marginRatio else 0.5
+
+    /** 融券 [quantity] 个单位需要冻结的保证金。 */
+    fun shortMarginRequired(quantity: Int, price: Double): Int {
+        if (quantity <= 0 || price <= 0.0) return 0
+        return (price * contractSize * quantity * shortMarginRatio)
+            .roundToInt()
+            .coerceAtLeast(1)
+    }
+
+    /** 用 [coins] 最多能做空多少个单位。 */
+    fun maxShortQuantity(coins: Int, price: Double): Int {
+        if (coins <= 0 || price <= 0.0) return 0
+        val unitMargin = (price * contractSize * shortMarginRatio).coerceAtLeast(0.0001)
+        var quantity = floor(coins / unitMargin).toInt().coerceAtLeast(0)
+        while (quantity > 0 && shortMarginRequired(quantity, price) > coins) quantity--
+        return quantity
+    }
 
     fun priceText(price: Double): String =
         String.format(Locale.US, "%.${priceDecimals}f", price)
@@ -470,15 +729,26 @@ internal enum class StockAsset(
      * 休市时行情停在最近一次收盘价；A 股、ETF 等品种还会被限制在昨收的
      * 涨跌停区间内，触板后价格保持不变。
      */
-    fun priceAt(now: Long): Double {
-        val state = exchange.statusAt(now)
-        val base = rawPriceAt(state.prevCloseTime)
-        return clampedPrice(state.effectiveTime, base)
+    fun priceAt(now: Long): Double = when (category) {
+        AssetCategory.OPTION -> optionPriceAt(now)
+        AssetCategory.REPO -> roundToTick(basePrice)
+        else -> {
+            val state = exchange.statusAt(now)
+            val base = rawPriceAt(state.prevCloseTime)
+            clampedPrice(state.effectiveTime, base)
+        }
     }
 
     /** 上一交易日收盘价（已按最小报价单位取整）。 */
-    fun previousClosePrice(now: Long): Double =
-        roundToTick(rawPriceAt(exchange.statusAt(now).prevCloseTime))
+    fun previousClosePrice(now: Long): Double = when (category) {
+        AssetCategory.OPTION -> {
+            val state = exchange.statusAt(now)
+            optionPriceAtTime(state.prevCloseTime)
+        }
+
+        AssetCategory.REPO -> roundToTick(basePrice)
+        else -> roundToTick(rawPriceAt(exchange.statusAt(now).prevCloseTime))
+    }
 
     /** 当前价相对上一交易日收盘价的涨跌幅（百分比）。 */
     fun changePercent(now: Long): Double {
@@ -491,17 +761,22 @@ internal enum class StockAsset(
     fun dayStats(now: Long): DayStats {
         val state = exchange.statusAt(now)
         val base = rawPriceAt(state.prevCloseTime)
+        val sample: (Long) -> Double = when (category) {
+            AssetCategory.OPTION -> { time -> optionPriceAtTime(time) }
+            AssetCategory.REPO -> { _ -> roundToTick(basePrice) }
+            else -> { time -> clampedPrice(time, base) }
+        }
         val end = maxOf(state.dayStart, minOf(now, state.dayEnd))
         val samples = ArrayList<Double>(26)
         val steps = 24
         for (index in 0..steps) {
             val time = state.dayStart + (end - state.dayStart) * index / steps
-            samples += clampedPrice(time, base)
+            samples += sample(time)
         }
-        samples += clampedPrice(state.effectiveTime, base)
+        samples += sample(state.effectiveTime)
         return DayStats(
-            open = clampedPrice(state.dayStart, base),
-            prevClose = roundToTick(base),
+            open = sample(state.dayStart),
+            prevClose = previousClosePrice(now),
             high = samples.max(),
             low = samples.min(),
         )
@@ -513,14 +788,19 @@ internal enum class StockAsset(
         return exchange.recentTradingDays(now, count).map { day ->
             // 每一天的涨跌停都以它自己的上一交易日收盘价为基准。
             val base = rawPriceAt(day.previousClose)
+            val sample: (Long) -> Double = when (category) {
+                AssetCategory.OPTION -> { time -> optionPriceAtTime(time) }
+                AssetCategory.REPO -> { _ -> roundToTick(basePrice) }
+                else -> { time -> clampedPrice(time, base) }
+            }
             val sampleEnd = if (now < day.end) maxOf(day.start, now) else day.end
-            val open = clampedPrice(day.start, base)
+            val open = sample(day.start)
             var high = open
             var low = open
             val steps = 48
             for (index in 1..steps) {
                 val time = day.start + (sampleEnd - day.start) * index / steps
-                val price = clampedPrice(time, base)
+                val price = sample(time)
                 if (price > high) high = price
                 if (price < low) low = price
             }
@@ -529,7 +809,7 @@ internal enum class StockAsset(
                 open = open,
                 high = high,
                 low = low,
-                close = clampedPrice(sampleEnd, base),
+                close = sample(sampleEnd),
             )
         }
     }
@@ -557,7 +837,7 @@ internal enum class StockAsset(
     /** 买入 [quantity] 个单位的成交金额（期货为保证金），不含费用。 */
     fun buyAmount(quantity: Int, price: Double): Int {
         if (quantity <= 0 || price <= 0.0) return 0
-        return (price * marginRatio * quantity).roundToInt()
+        return (price * contractSize * marginRatio * quantity).roundToInt()
     }
 
     /** 买入佣金。 */
@@ -574,8 +854,8 @@ internal enum class StockAsset(
     fun sellAmount(holding: StockHolding, quantity: Int, price: Double): Int {
         val count = quantity.coerceIn(0, holding.quantity)
         if (count == 0) return 0
-        val margin = holding.avgPrice * marginRatio * count
-        val pnl = (price - holding.avgPrice) * count * leverage
+        val margin = holding.avgPrice * contractSize * marginRatio * count
+        val pnl = (price - holding.avgPrice) * contractSize * count * leverage
         return (margin + pnl).roundToInt().coerceAtLeast(0)
     }
 
@@ -596,9 +876,91 @@ internal enum class StockAsset(
     /** 用 [coins] 最多能买多少个单位。 */
     fun maxBuyQuantity(coins: Int, price: Double): Int {
         if (coins <= 0 || price <= 0.0) return 0
-        var quantity = floor(coins / (price * marginRatio)).toInt().coerceAtLeast(0)
+        var quantity = floor(coins / (price * contractSize * marginRatio))
+            .toInt()
+            .coerceAtLeast(0)
         while (quantity > 0 && buyCost(quantity, price) > coins) quantity--
         return quantity
+    }
+
+    /**
+     * 当月期权的到期时点：当月第四个周三 15:00（北京时间）。
+     *
+     * 到期后到月底前，本模拟盘不再生成新合约；下个月 1 日自动切换到
+     * 新一个月的第四个周三，持仓会在到期时按内在价值自动结算。
+     */
+    fun optionExpiryAt(time: Long): Long {
+        val zone = TimeZone.getTimeZone("Asia/Shanghai")
+        val calendar = Calendar.getInstance(zone)
+        calendar.timeInMillis = time
+        return fourthWednesday(
+            year = calendar.get(Calendar.YEAR),
+            month = calendar.get(Calendar.MONTH),
+            zone = zone,
+        )
+    }
+
+    /** 期权在 [time] 时刻的内在价值。 */
+    fun optionIntrinsicAt(time: Long): Double {
+        if (!isOption) return 0.0
+        val underlying = optionUnderlyingId
+            ?.let { StockAsset.fromId(it)?.priceAt(time) }
+            ?: return 0.0
+        val strike = optionStrike ?: return 0.0
+        return if (optionIsCall) {
+            (underlying - strike).coerceAtLeast(0.0)
+        } else {
+            (strike - underlying).coerceAtLeast(0.0)
+        }
+    }
+
+    /** 期权现价：休市时停在最近收盘时计算出的权利金。 */
+    private fun optionPriceAt(now: Long): Double {
+        val effective = exchange.statusAt(now).effectiveTime
+        return optionPriceAtTime(effective)
+    }
+
+    /**
+     * 按 [time] 计算期权权利金：内在价值 + 时间价值。
+     *
+     * 时间价值随距到期日缩短而衰减，越虚值衰减越快；到期后只剩内在价值。
+     * 全部由时间与标的价格确定性推导，不依赖波动率曲面等外部数据。
+     */
+    private fun optionPriceAtTime(time: Long): Double {
+        val underlying = optionUnderlyingId
+            ?.let { StockAsset.fromId(it)?.priceAt(time) }
+            ?: basePrice
+        val strike = optionStrike ?: basePrice
+        val intrinsic = if (optionIsCall) {
+            (underlying - strike).coerceAtLeast(0.0)
+        } else {
+            (strike - underlying).coerceAtLeast(0.0)
+        }
+        val expiry = optionExpiryAt(time)
+        if (time >= expiry) return roundToTick(intrinsic)
+        val days = (expiry - time).toDouble() / DAY_MILLIS
+        val otm = if (optionIsCall) {
+            (strike - underlying).coerceAtLeast(0.0)
+        } else {
+            (underlying - strike).coerceAtLeast(0.0)
+        }
+        val scale = (underlying * 0.06).coerceAtLeast(0.01)
+        val moneyness = exp(-(otm / scale) * (otm / scale))
+        val iv = 0.16 + abs(noise(id.hashCode() + 71, beijingDayIndex(time))) * 0.08
+        val timeValue = underlying * iv *
+            sqrt((days / 365.0).coerceAtLeast(0.0)) * 0.5 * moneyness
+        return roundToTick((intrinsic + timeValue).coerceAtLeast(0.001))
+    }
+
+    private fun fourthWednesday(year: Int, month: Int, zone: TimeZone): Long {
+        val calendar = Calendar.getInstance(zone)
+        calendar.clear()
+        calendar.set(year, month, 1, 15, 0, 0)
+        val firstWeekday = calendar.get(Calendar.DAY_OF_WEEK)
+        val offset = Math.floorMod(Calendar.WEDNESDAY - firstWeekday, 7)
+        calendar.set(Calendar.DAY_OF_MONTH, 1 + offset + 21)
+        calendar.set(Calendar.MILLISECOND, 0)
+        return calendar.timeInMillis
     }
 
     /** 原始价格曲线，不含休市冻结与涨跌停限制。 */
@@ -628,7 +990,11 @@ internal enum class StockAsset(
     }
 
     private fun roundToTick(value: Double): Double {
-        val tick = if (category == AssetCategory.BOND) 0.001 else 0.01
+        val tick = when (category) {
+            AssetCategory.BOND, AssetCategory.OPTION -> 0.001
+            AssetCategory.FOREX -> 0.0001
+            else -> 0.01
+        }
         return (value / tick).roundToInt() * tick
     }
 
@@ -646,6 +1012,8 @@ internal data class StockHolding(
     val todayBought: Int = 0,
     /** [todayBought] 对应的北京时间交易日。 */
     val boughtDay: Long = Long.MIN_VALUE,
+    /** 期权的到期时点；其他品种为 0。 */
+    val expiry: Long = 0L,
 ) {
     /** 当前可卖数量；T+1 品种当天买入的部分不能卖。 */
     fun sellable(asset: StockAsset, dayIndex: Long): Int =
@@ -659,21 +1027,23 @@ internal data class StockHolding(
 
     /** 按当前价计算的持仓市值；期货亏损超过保证金时归零。 */
     fun marketValue(asset: StockAsset, price: Double): Int {
-        val margin = avgPrice * quantity / asset.leverage
-        val pnl = (price - avgPrice) * quantity * asset.leverage
+        val margin = avgPrice * asset.contractSize * quantity / asset.leverage
+        val pnl = (price - avgPrice) * asset.contractSize * quantity * asset.leverage
         return (margin + pnl).roundToInt().coerceAtLeast(0)
     }
 
     /** 浮动盈亏，最多亏掉投入的保证金。 */
     fun unrealizedPnl(asset: StockAsset, price: Double): Int {
-        val pnl = ((price - avgPrice) * quantity * asset.leverage).roundToInt()
-        val margin = (avgPrice * quantity / asset.leverage).roundToInt()
+        val pnl = ((price - avgPrice) * asset.contractSize * quantity * asset.leverage)
+            .roundToInt()
+        val margin = (avgPrice * asset.contractSize * quantity / asset.leverage)
+            .roundToInt()
         return pnl.coerceAtLeast(-margin)
     }
 
-    /** 占用过的本金（期货为保证金）。 */
+    /** 占用过的本金（期货、外汇为保证金）。 */
     fun costBasis(asset: StockAsset): Int =
-        (avgPrice * quantity / asset.leverage).roundToInt()
+        (avgPrice * asset.contractSize * quantity / asset.leverage).roundToInt()
 }
 
 /** 一笔成交记录，保留最近 [MAX_TRADE_HISTORY] 笔。 */
@@ -687,6 +1057,8 @@ internal data class StockTrade(
     val amount: Int,
     val fee: Int,
     val tax: Int,
+    /** 非普通买卖的补充说明，例如「融资买入」「期权到期」。 */
+    val note: String = "",
 )
 
 /**
@@ -772,6 +1144,63 @@ internal data class TradeResult(
     val executed: Boolean get() = quantity > 0
 }
 
+/** 融资利息的结算结果；[days] 为本次补算的天数。 */
+internal data class MarginInterestSettlement(
+    val state: StockState,
+    val interest: Int,
+    val days: Int,
+) {
+    val changed: Boolean get() = days > 0
+}
+
+/** 国债逆回购的计息结果；[interest] 为本次结入金币的整数部分。 */
+internal data class RepoSettlement(
+    val state: StockState,
+    val interest: Int,
+    val days: Int,
+) {
+    val changed: Boolean get() = days > 0 || interest > 0
+}
+
+/** 一笔融券负债：卖出价、数量与冻结的保证金。 */
+internal data class ShortPosition(
+    val assetId: String,
+    val quantity: Int,
+    val avgPrice: Double,
+    val marginCoins: Int,
+    val openedAt: Long,
+) {
+    /** 按现价计算的浮动盈亏，最多亏掉已冻结的保证金。 */
+    fun pnl(asset: StockAsset, price: Double): Int {
+        val raw = ((avgPrice - price) * asset.contractSize * quantity * asset.leverage)
+            .roundToInt()
+        return raw.coerceAtLeast(-marginCoins)
+    }
+
+    /** 按比例分摊后的保证金。 */
+    fun marginFor(quantity: Int): Int {
+        if (quantity >= this.quantity) return marginCoins
+        return (marginCoins.toDouble() * quantity / this.quantity).roundToInt()
+    }
+}
+
+/** 一张到期期权按内在价值结算的摘要。 */
+internal data class OptionExpiry(
+    val assetId: String,
+    val quantity: Int,
+    val intrinsic: Double,
+    val proceeds: Int,
+)
+
+/** 期权到期结算结果。 */
+internal data class OptionSettlement(
+    val state: StockState,
+    val cashDelta: Int,
+    val expired: List<OptionExpiry>,
+) {
+    val changed: Boolean get() = expired.isNotEmpty()
+}
+
 /**
  * 模拟账户的全部持久化状态。
  *
@@ -787,10 +1216,37 @@ internal data class StockState(
     val history: List<StockTrade> = emptyList(),
     /** 尚未成交的限价委托，按挂出时间排序。 */
     val orders: List<StockOrder> = emptyList(),
+    /** 融资负债（含已计利息）。 */
+    val marginDebt: Int = 0,
+    /** 上一次计融资利息的北京时间天数序号；0 表示尚未开始计息。 */
+    val marginDay: Long = 0L,
+    /** 融券负债，按品种保存。 */
+    val shorts: Map<String, ShortPosition> = emptyMap(),
+    /** 上一次结算逆回购利息的北京时间天数序号。 */
+    val repoAccruedDay: Long = 0L,
+    /** 不足 1 金币的逆回购利息，留到下次累计。 */
+    val repoCarry: Double = 0.0,
 ) {
     fun holding(asset: StockAsset): StockHolding? = holdings[asset.id]
 
     fun quantity(asset: StockAsset): Int = holding(asset)?.quantity ?: 0
+
+    fun shortPosition(asset: StockAsset): ShortPosition? = shorts[asset.id]
+
+    fun shortQuantity(asset: StockAsset): Int = shortPosition(asset)?.quantity ?: 0
+
+    /** 所有融券负债冻结的保证金合计。 */
+    fun shortMarginTotal(): Int = shorts.values.sumOf { it.marginCoins }
+
+    /** 融券浮动盈亏合计，按保证金封顶。 */
+    fun shortPnl(now: Long): Int =
+        shorts.values.sumOf { position ->
+            val asset = StockAsset.fromId(position.assetId) ?: return@sumOf 0
+            position.pnl(asset, asset.priceAt(now))
+        }
+
+    /** 融券仓位当前占用的保证金加浮动盈亏。 */
+    fun shortValue(now: Long): Int = shortMarginTotal() + shortPnl(now)
 
     /** 已被卖单占用、暂时不能再次卖出的数量。 */
     fun frozenSellQuantity(assetId: String): Int =
@@ -841,13 +1297,258 @@ internal data class StockState(
                 result.coinDelta
             }
             state = result.state
-            fills += fill
+            // 卖出可能因 T+1 解锁时点或被其他委托占用而少于委托数量。
+            fills += fill.copy(quantity = result.quantity)
         }
         return OrderSettlement(
             state = state.copy(orders = remaining),
             cashDelta = cashDelta,
             fills = fills,
             expired = expired,
+        )
+    }
+
+    /**
+     * 按天补算融资利息，利息直接计入负债。
+     *
+     * 首次借款当天只记录起息日；之后每跨一个北京时间自然日，按
+     * [MARGIN_DAILY_RATE] 计提。离开应用较久时最多补算 90 天。
+     */
+    fun accrueMarginInterest(now: Long): MarginInterestSettlement {
+        if (marginDebt <= 0) return MarginInterestSettlement(this, 0, 0)
+        val day = beijingDayIndex(now)
+        if (marginDay <= 0L) return MarginInterestSettlement(copy(marginDay = day), 0, 0)
+        val days = (day - marginDay).coerceIn(0L, 90L).toInt()
+        if (days <= 0) return MarginInterestSettlement(this, 0, 0)
+        val interest = (marginDebt.toDouble() * MARGIN_DAILY_RATE * days).roundToInt()
+        return MarginInterestSettlement(
+            state = copy(marginDebt = marginDebt + interest, marginDay = day),
+            interest = interest,
+            days = days,
+        )
+    }
+
+    /**
+     * 国债逆回购按日计息。
+     *
+     * 利息先累积在 [repoCarry] 中，满 1 金币才结入可用资金，避免每天
+     * 四舍五入把收益抹平。全部赎回后清零零头。
+     */
+    fun settleRepoInterest(now: Long): RepoSettlement {
+        val today = beijingDayIndex(now)
+        val repos = holdings.values.filter { holding ->
+            StockAsset.fromId(holding.assetId)?.isRepo == true
+        }
+        if (repos.isEmpty()) {
+            return if (repoAccruedDay == today) {
+                RepoSettlement(this, 0, 0)
+            } else {
+                RepoSettlement(copy(repoAccruedDay = today, repoCarry = 0.0), 0, 0)
+            }
+        }
+        if (repoAccruedDay <= 0L) {
+            return RepoSettlement(copy(repoAccruedDay = today), 0, 0)
+        }
+        val days = (today - repoAccruedDay).coerceIn(0L, 30L).toInt()
+        if (days <= 0) return RepoSettlement(this, 0, 0)
+        var carry = repoCarry
+        repos.forEach { holding ->
+            val asset = StockAsset.fromId(holding.assetId) ?: return@forEach
+            carry += holding.marketValue(asset, asset.priceAt(now)) *
+                asset.annualRate * days / 365.0
+        }
+        val interest = floor(carry + 1e-9).toInt().coerceAtLeast(0)
+        return RepoSettlement(
+            state = copy(repoAccruedDay = today, repoCarry = carry - interest),
+            interest = interest,
+            days = days,
+        )
+    }
+
+    /** 到期期权按内在价值自动结算，权利金转入可用资金。 */
+    fun settleExpiredOptions(now: Long): OptionSettlement {
+        val due = holdings.values.filter { holding ->
+            val asset = StockAsset.fromId(holding.assetId) ?: return@filter false
+            asset.isOption && holding.expiry > 0L && now >= holding.expiry
+        }
+        if (due.isEmpty()) return OptionSettlement(this, 0, emptyList())
+        var state = this
+        var cash = 0
+        val expired = ArrayList<OptionExpiry>(due.size)
+        due.forEach { holding ->
+            val asset = StockAsset.fromId(holding.assetId) ?: return@forEach
+            val intrinsic = asset.optionIntrinsicAt(holding.expiry)
+            val proceeds = (intrinsic * asset.contractSize * holding.quantity)
+                .roundToInt()
+                .coerceAtLeast(0)
+            val cost = (holding.avgPrice * asset.contractSize * holding.quantity)
+                .roundToInt()
+            val record = StockTrade(
+                timeMillis = holding.expiry,
+                assetId = asset.id,
+                isBuy = false,
+                quantity = holding.quantity,
+                price = intrinsic.coerceAtLeast(0.001),
+                amount = proceeds,
+                fee = 0,
+                tax = 0,
+                note = if (proceeds > 0) "到期行权" else "到期作废",
+            )
+            state = state.copy(
+                holdings = state.holdings - asset.id,
+                realizedCoins = state.realizedCoins + proceeds - cost,
+                history = (listOf(record) + state.history).take(MAX_TRADE_HISTORY),
+            )
+            cash += proceeds
+            expired += OptionExpiry(asset.id, holding.quantity, intrinsic, proceeds)
+        }
+        return OptionSettlement(state, cash, expired)
+    }
+
+    /**
+     * 融资买入：自有资金不足时向模拟券商借入差额，最多借到与自有
+     * 资金等额（即总仓位不超过 2 倍自有资金）。借款计入 [marginDebt]。
+     */
+    fun buyOnMargin(
+        asset: StockAsset,
+        quantity: Int,
+        price: Double,
+        coins: Int,
+        timeMillis: Long,
+    ): TradeResult {
+        if (!asset.marginEligible || quantity <= 0) return TradeResult(this)
+        val cost = asset.buyCost(quantity, price)
+        if (cost <= 0) return TradeResult(this)
+        if (cost <= coins) return buy(asset, quantity, price, coins, timeMillis)
+        val loan = cost - coins
+        if (loan <= 0 || loan > coins) return TradeResult(this)
+        val base = accrueMarginInterest(timeMillis).state
+        val result = base.buy(asset, quantity, price, Int.MAX_VALUE, timeMillis)
+        if (!result.executed) return TradeResult(this)
+        val day = beijingDayIndex(timeMillis)
+        return TradeResult(
+            state = result.state.copy(
+                marginDebt = base.marginDebt + loan,
+                marginDay = if (base.marginDay <= 0L) day else base.marginDay,
+            ),
+            // 自有资金全部付出去，差额由融资负债覆盖。
+            coinDelta = -coins,
+            quantity = result.quantity,
+        )
+    }
+
+    /** 用可用资金归还融资负债。 */
+    fun repayMargin(amount: Int, coins: Int): TradeResult {
+        if (marginDebt <= 0 || coins <= 0 || amount <= 0) return TradeResult(this)
+        val pay = minOf(amount, coins, marginDebt)
+        if (pay <= 0) return TradeResult(this)
+        val nextDebt = marginDebt - pay
+        return TradeResult(
+            state = copy(
+                marginDebt = nextDebt,
+                marginDay = if (nextDebt <= 0) 0L else marginDay,
+            ),
+            coinDelta = -pay,
+            quantity = pay,
+        )
+    }
+
+    /** 融券卖出：冻结 [StockAsset.shortMarginRatio] 比例的保证金。 */
+    fun shortSell(
+        asset: StockAsset,
+        quantity: Int,
+        price: Double,
+        coins: Int,
+        timeMillis: Long,
+    ): TradeResult {
+        if (!asset.shortEligible || quantity <= 0) return TradeResult(this)
+        val margin = asset.shortMarginRequired(quantity, price)
+        if (margin <= 0 || margin > coins) return TradeResult(this)
+        val old = shorts[asset.id]
+        val oldQuantity = old?.quantity ?: 0
+        val newQuantity = oldQuantity + quantity
+        val avgPrice = if (old == null) {
+            price
+        } else {
+            (old.avgPrice * oldQuantity + price * quantity) / newQuantity
+        }
+        val position = ShortPosition(
+            assetId = asset.id,
+            quantity = newQuantity,
+            avgPrice = avgPrice,
+            marginCoins = (old?.marginCoins ?: 0) + margin,
+            openedAt = old?.openedAt ?: timeMillis,
+        )
+        val record = StockTrade(
+            timeMillis = timeMillis,
+            assetId = asset.id,
+            isBuy = false,
+            quantity = quantity,
+            price = price,
+            amount = (price * asset.contractSize * quantity).roundToInt(),
+            fee = 0,
+            tax = 0,
+            note = "融券卖出",
+        )
+        return TradeResult(
+            state = copy(
+                shorts = shorts + (asset.id to position),
+                trades = trades + 1,
+                history = (listOf(record) + history).take(MAX_TRADE_HISTORY),
+            ),
+            coinDelta = -margin,
+            quantity = quantity,
+        )
+    }
+
+    /** 买券还券：退回保证金并结算融券盈亏。 */
+    fun coverShort(
+        asset: StockAsset,
+        quantity: Int,
+        price: Double,
+        timeMillis: Long,
+    ): TradeResult {
+        val position = shorts[asset.id] ?: return TradeResult(this)
+        val count = quantity.coerceIn(0, position.quantity)
+        if (count == 0) return TradeResult(this)
+        val margin = position.marginFor(count)
+        // 亏损最多亏掉这部分保证金，不会倒欠模拟券商。
+        val pnl = ((position.avgPrice - price) *
+            asset.contractSize * count * asset.leverage)
+            .roundToInt()
+            .coerceAtLeast(-margin)
+        val refund = (margin + pnl).coerceAtLeast(0)
+        val remaining = position.quantity - count
+        val updated = if (remaining <= 0) {
+            shorts - asset.id
+        } else {
+            shorts + (
+                asset.id to position.copy(
+                    quantity = remaining,
+                    marginCoins = position.marginCoins - margin,
+                )
+                )
+        }
+        val record = StockTrade(
+            timeMillis = timeMillis,
+            assetId = asset.id,
+            isBuy = true,
+            quantity = count,
+            price = price,
+            amount = (price * asset.contractSize * count).roundToInt(),
+            fee = 0,
+            tax = 0,
+            note = "买券还券",
+        )
+        return TradeResult(
+            state = copy(
+                shorts = updated,
+                trades = trades + 1,
+                realizedCoins = realizedCoins + pnl,
+                history = (listOf(record) + history).take(MAX_TRADE_HISTORY),
+            ),
+            coinDelta = refund,
+            quantity = count,
         )
     }
 
@@ -888,6 +1589,8 @@ internal data class StockState(
     ): TradeResult {
         val count = quantity.coerceAtLeast(0)
         if (count == 0) return TradeResult(this)
+        // 当月期权到期后不再接受新开仓，等下一个月的合约。
+        if (asset.isOption && asset.optionExpired(timeMillis)) return TradeResult(this)
         val amount = asset.buyAmount(count, price)
         val fee = asset.buyCommission(count, price)
         val cost = amount + fee
@@ -907,6 +1610,11 @@ internal data class StockState(
         } else {
             count
         }
+        val expiry = if (asset.isOption) {
+            old?.expiry?.takeIf { it > 0L } ?: asset.optionExpiryAt(timeMillis)
+        } else {
+            0L
+        }
         val updated = holdings + (
             asset.id to StockHolding(
                 assetId = asset.id,
@@ -914,6 +1622,7 @@ internal data class StockState(
                 avgPrice = avgPrice,
                 todayBought = todayBought,
                 boughtDay = day,
+                expiry = expiry,
             )
             )
         val record = StockTrade(
@@ -931,6 +1640,12 @@ internal data class StockState(
                 holdings = updated,
                 trades = trades + 1,
                 history = (listOf(record) + history).take(MAX_TRADE_HISTORY),
+                // 首次买入逆回购时从当天开始计息，次日才产生收益。
+                repoAccruedDay = if (asset.isRepo && repoAccruedDay <= 0L) {
+                    day
+                } else {
+                    repoAccruedDay
+                },
             ),
             coinDelta = -cost,
             quantity = count,
@@ -949,6 +1664,7 @@ internal data class StockState(
         timeMillis: Long,
     ): TradeResult {
         val holding = holdings[asset.id] ?: return TradeResult(this)
+        if (asset.isOption && asset.optionExpired(timeMillis)) return TradeResult(this)
         val day = beijingDayIndex(timeMillis)
         val count = quantity.coerceIn(0, holding.sellable(asset, day))
         if (count == 0) return TradeResult(this)
@@ -969,7 +1685,8 @@ internal data class StockState(
                 )
                 )
         }
-        val marginReleased = (holding.avgPrice * asset.marginRatio * count).roundToInt()
+        val marginReleased = (holding.avgPrice * asset.contractSize * asset.marginRatio * count)
+            .roundToInt()
         val record = StockTrade(
             timeMillis = timeMillis,
             assetId = asset.id,
@@ -980,14 +1697,19 @@ internal data class StockState(
             fee = commission,
             tax = tax,
         )
+        // 卖出款优先归还融资负债，剩余部分才回到可用资金。
+        val repay = minOf(proceeds, marginDebt)
+        val nextDebt = marginDebt - repay
         return TradeResult(
             state = copy(
                 holdings = updatedHoldings,
                 trades = trades + 1,
                 realizedCoins = realizedCoins + proceeds - marginReleased,
                 history = (listOf(record) + history).take(MAX_TRADE_HISTORY),
+                marginDebt = nextDebt,
+                marginDay = if (nextDebt <= 0) 0L else marginDay,
             ),
-            coinDelta = proceeds,
+            coinDelta = proceeds - repay,
             quantity = count,
         )
     }
@@ -1004,6 +1726,9 @@ internal const val TRADE_FEE_RATE = 0.001
 
 /** A 股卖出印花税：0.05%。 */
 internal const val STAMP_DUTY_RATE = 0.0005
+
+/** 融资年化利息约 18.25%，折算成每日 0.05%。 */
+internal const val MARGIN_DAILY_RATE = 0.0005
 
 /** 最多保留的成交记录数量。 */
 internal const val MAX_TRADE_HISTORY = 50
