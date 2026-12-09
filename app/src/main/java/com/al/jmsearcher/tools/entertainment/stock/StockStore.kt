@@ -60,6 +60,8 @@ internal fun encodeStockState(state: StockState): String {
                     put("openedDay", holding.openedDay)
                 }
                 if (holding.dividendDay > 0L) put("dividendDay", holding.dividendDay)
+                if (holding.settleDay > 0L) put("settleDay", holding.settleDay)
+                if (holding.settlePrice > 0.0) put("settlePrice", holding.settlePrice)
             },
         )
     }
@@ -146,6 +148,8 @@ internal fun decodeStockState(raw: String?): StockState {
                     expiry = item.optLong("expiry", 0L).coerceAtLeast(0L),
                     openedDay = item.optLong("openedDay", Long.MIN_VALUE),
                     dividendDay = item.optLong("dividendDay", 0L).coerceAtLeast(0L),
+                    settleDay = item.optLong("settleDay", 0L).coerceAtLeast(0L),
+                    settlePrice = item.optDouble("settlePrice", 0.0).coerceAtLeast(0.0),
                 )
             }
         }

@@ -1601,6 +1601,147 @@ class StockModelsTest {
         assertEquals(0, settle.cashDelta)
     }
 
+    @Test
+    fun `期货按收盘价每日结算并调整保证金占用`() {
+        val oil = StockAsset.FU_OIL
+        val price = oil.priceAt(TEST_NOW)
+        val bought = StockState().buy(
+            oil,
+            quantity = 10,
+            price = price,
+            availableCoins = 100_000,
+            timeMillis = TEST_NOW,
+        )
+        assertTrue(bought.executed)
+        val day = beijingDayIndex(TEST_NOW)
+        val close = beijingClose(day)
+        val settlement = oil.priceAt(close)
+        val marginBefore = (price * oil.contractSize * 10 / oil.leverage).roundToInt()
+        val pnl = ((settlement - price) * oil.contractSize * 10 * oil.leverage)
+            .roundToInt()
+            .coerceAtLeast(-marginBefore)
+        val marginAfter = (settlement * oil.contractSize * 10 / oil.leverage)
+            .roundToInt()
+
+        val settled = bought.state.settleFutures(100_000, close + MINUTE)
+        assertTrue(settled.changed)
+        val line = settled.lines.single()
+        assertEquals(1, line.days)
+        assertFalse(line.closed)
+        assertEquals(settlement, line.settlementPrice, 0.0)
+        assertEquals(pnl, line.pnl)
+        assertEquals(pnl + marginBefore - marginAfter, settled.cashDelta)
+
+        val holding = settled.state.holding(oil) ?: error("期货持仓不应消失")
+        assertEquals(day, holding.settleDay)
+        assertEquals(settlement, holding.settlePrice, 0.0)
+        assertEquals(settlement, holding.avgPrice, 0.0)
+        assertEquals(pnl, settled.state.realizedCoins)
+        assertEquals(settled.state, decodeStockState(encodeStockState(settled.state)))
+
+        // 同一交易日只结算一次，重复调用不会重复划转盈亏。
+        val again = settled.state.settleFutures(100_000, close + HOUR)
+        assertFalse(again.changed)
+        assertEquals(0, again.cashDelta)
+        assertEquals(settled.state, again.state)
+    }
+
+    @Test
+    fun `期货离开期间的结算日会逐日补算`() {
+        val oil = StockAsset.FU_OIL
+        val price = oil.priceAt(TEST_NOW)
+        val bought = StockState()
+            .buy(oil, quantity = 10, price = price, availableCoins = 100_000, timeMillis = TEST_NOW)
+            .state
+        val lastDay = beijingDayIndex(TEST_NOW) + 7
+        val lastClose = beijingClose(lastDay)
+        val settled = bought.settleFutures(100_000, lastClose + MINUTE)
+        assertTrue(settled.changed)
+        val line = settled.lines.single()
+        // 跨过一个周末，一周里只有 6 个交易日参与结算。
+        assertEquals(6, line.days)
+        val holding = settled.state.holding(oil) ?: error("期货持仓不应消失")
+        assertEquals(lastDay, holding.settleDay)
+        assertEquals(oil.priceAt(lastClose), holding.settlePrice, 0.0)
+        assertEquals(oil.priceAt(lastClose), holding.avgPrice, 0.0)
+
+        val marginBefore = (price * oil.contractSize * 10 / oil.leverage).roundToInt()
+        val marginAfter = (oil.priceAt(lastClose) * oil.contractSize * 10 / oil.leverage)
+            .roundToInt()
+        assertEquals(line.pnl + marginBefore - marginAfter, settled.cashDelta)
+        assertEquals(line.pnl, settled.state.realizedCoins)
+    }
+
+    @Test
+    fun `可用资金不足时期货按结算价强平`() {
+        val oil = StockAsset.FU_OIL
+        val startDay = beijingDayIndex(TEST_NOW)
+        var buyTime = 0L
+        var close = 0L
+        for (offset in 0..20) {
+            val day = startDay + offset
+            val candidateBuy = beijingMorning(day)
+            val candidateClose = beijingClose(day)
+            if (!StockMarket.CN.closedOn(day) &&
+                oil.priceAt(candidateClose) < oil.priceAt(candidateBuy)
+            ) {
+                buyTime = candidateBuy
+                close = candidateClose
+                break
+            }
+        }
+        assertTrue("应找到收盘价低于买入价的交易日", buyTime > 0L)
+
+        val price = oil.priceAt(buyTime)
+        val bought = StockState().buy(
+            oil,
+            quantity = 10,
+            price = price,
+            availableCoins = oil.buyCost(10, price),
+            timeMillis = buyTime,
+        )
+        assertTrue(bought.executed)
+        val marginBefore = (price * oil.contractSize * 10 / oil.leverage).roundToInt()
+        val settlement = oil.priceAt(close)
+        val pnl = ((settlement - price) * oil.contractSize * 10 * oil.leverage)
+            .roundToInt()
+            .coerceAtLeast(-marginBefore)
+        val proceeds = (marginBefore + pnl).coerceAtLeast(0)
+
+        val settled = bought.state.settleFutures(0, close + MINUTE)
+        assertTrue(settled.changed)
+        val line = settled.lines.single()
+        assertEquals(1, line.days)
+        assertTrue(line.closed)
+        assertEquals(proceeds, settled.cashDelta)
+        assertNull(settled.state.holding(oil))
+        assertEquals("每日结算强平", settled.state.history.first().note)
+        assertEquals(proceeds, settled.state.history.first().amount)
+    }
+
+    @Test
+    fun `期货每日结算不影响外汇与股票`() {
+        val fx = StockAsset.FX_EURUSD
+        val state = StockState()
+            .buy(
+                fx,
+                quantity = 1,
+                price = fx.priceAt(TEST_NOW),
+                availableCoins = 10_000,
+                timeMillis = TEST_NOW,
+            )
+            .state
+            .buy(asset, quantity = 1, price = 18.0, availableCoins = 10_000, timeMillis = TEST_NOW)
+            .state
+        val settled = state.settleFutures(
+            10_000,
+            beijingClose(beijingDayIndex(TEST_NOW)) + MINUTE,
+        )
+        assertFalse(settled.changed)
+        assertEquals(0, settled.cashDelta)
+        assertEquals(state, settled.state)
+    }
+
     private fun order(
         isBuy: Boolean,
         quantity: Int,

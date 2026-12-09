@@ -249,6 +249,23 @@ object StockTool : Tool {
                     messages += "融资利息 ${margin.interest} 金币已计入负债"
                 }
             }
+            val futures = state.settleFutures((coins ?: 0) + cashDelta, time)
+            if (futures.changed) {
+                state = futures.state
+                cashDelta += futures.cashDelta
+                val parts = futures.lines.map { line ->
+                    val asset = StockAsset.fromId(line.assetId)
+                    val name = asset?.displayName ?: line.assetId
+                    buildString {
+                        append("$name 结算价 ")
+                        append(asset?.priceText(line.settlementPrice) ?: line.settlementPrice)
+                        append("，盈亏 ${formatSignedCoins(line.pnl)}")
+                        if (line.days > 1) append("（补算 ${line.days} 天）")
+                        if (line.closed) append("，保证金不足已按结算价强平")
+                    }
+                }
+                messages += "期货每日结算：" + parts.joinToString("；")
+            }
             val options = state.settleExpiredOptions(time)
             if (options.changed) {
                 state = options.state
@@ -793,6 +810,13 @@ object StockTool : Tool {
                                 "科创板与转债为 ±20%，港股、美股、期货、外汇、期权与" +
                                 "逆回购不设限。期货与外汇按保证金交易，最多亏光保证金，" +
                                 "不追加资金。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "期货每日结算：每个交易日 15:00 收盘后按结算价盯市，当日盈亏" +
+                                "直接计入或扣减可用资金，持仓成本同步调整为结算价，保证金" +
+                                "多退少补。当日亏损亏光保证金或可用资金不足以补足亏损时，按结算价" +
+                                "强制平仓并退回剩余权益；离开应用错过的交易日会逐日补算。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -1504,6 +1528,9 @@ private fun AssetDetailCard(
                         text = "${asset.leverage}× 杠杆",
                         color = MaterialTheme.colorScheme.error,
                     )
+                }
+                if (asset.isFutures) {
+                    Tag(text = "每日结算", color = MaterialTheme.colorScheme.tertiary)
                 }
                 if (asset.tPlusOne) {
                     Tag(text = "T+1", color = GOLD_COLOR)
@@ -2615,8 +2642,12 @@ private fun HoldingsSection(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "${holding.quantity}${asset.unit} · 成本 " +
-                                        asset.priceText(holding.avgPrice) +
+                                    text = "${holding.quantity}${asset.unit} · " +
+                                        (if (asset.isFutures && holding.settlePrice > 0.0) {
+                                            "结算 ${asset.priceText(holding.settlePrice)}"
+                                        } else {
+                                            "成本 ${asset.priceText(holding.avgPrice)}"
+                                        }) +
                                         " · 市值 ${formatCoins(holding.marketValue(asset, price))}" +
                                         if (sellable < holding.quantity) {
                                             " · 可卖 $sellable"
