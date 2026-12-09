@@ -987,21 +987,111 @@ class StockModelsTest {
     }
 
     @Test
-    fun `国债逆回购价格固定并按日累计利息`() {
+    fun `国债逆回购到期自动返还本金与利息`() {
         val repo = StockAsset.REPO_GC001
         assertEquals(10.0, repo.priceAt(TEST_NOW + 5 * HOUR), 0.0)
+        val opened = beijingDayIndex(TEST_NOW)
+        // 1 天期：周一买入，下一交易日（周二）到期。
+        assertEquals(opened + 1, repo.repoMaturityDay(opened))
         val bought = StockState()
-            .buy(repo, 100, repo.priceAt(TEST_NOW), 2_000, TEST_NOW)
+            .buy(repo, 10_000, repo.priceAt(TEST_NOW), 200_000, TEST_NOW)
             .state
-        assertEquals(beijingDayIndex(TEST_NOW), bought.repoAccruedDay)
+        assertEquals(opened, bought.repoAccruedDay)
 
-        val oneDay = bought.settleRepoInterest(TEST_NOW + DAY_MILLIS)
-        assertEquals(0, oneDay.interest)
-        assertEquals(1000 * 0.018 / 365.0, oneDay.state.repoCarry, 0.01)
+        val oneDay = bought.settleRepoInterest(NEXT_DAY)
+        // 100,000 × 1.8% ÷ 365 = 4.93，向下取整 4 金币。
+        assertEquals(4, oneDay.interest)
+        assertEquals(100_000, oneDay.principal)
+        assertEquals(100_004, oneDay.cashDelta)
+        assertEquals(1, oneDay.days)
+        assertTrue(oneDay.state.holdings.isEmpty())
+        assertEquals(0.0, oneDay.state.repoCarry, 1e-9)
+        assertEquals("逆回购到期", oneDay.state.history.first().note)
+        assertEquals(repo.id, oneDay.redemptions.single().assetId)
+        assertEquals(10_000, oneDay.redemptions.single().quantity)
+    }
 
-        val month = bought.settleRepoInterest(TEST_NOW + 30 * DAY_MILLIS)
+    @Test
+    fun `逆回购未到期不能赎回且到期日按交易日顺延`() {
+        val repo = StockAsset.REPO_GC007
+        val opened = beijingDayIndex(TEST_NOW)
+        // 7 天期跨过一个周末，第 9 个自然日到期。
+        assertEquals(opened + 9, repo.repoMaturityDay(opened))
+        val bought = StockState()
+            .buy(repo, 10_000, repo.priceAt(TEST_NOW), 200_000, TEST_NOW)
+            .state
+
+        val mid = bought.settleRepoInterest(TEST_NOW + 5 * DAY_MILLIS)
+        // 100,000 × 2.4% × 5 ÷ 365 = 32.88，取整 32 金币。
+        assertEquals(32, mid.interest)
+        assertTrue(mid.redemptions.isEmpty())
+        assertTrue(mid.state.holdings.containsKey(repo.id))
+        assertEquals(0.88, mid.state.repoCarry, 0.01)
+
+        val redeemed = mid.state.settleRepoInterest(TEST_NOW + 9 * DAY_MILLIS)
+        // 剩余 4 天利息 26.30，加上零头共 27.18，取整 27 金币。
+        assertEquals(27, redeemed.interest)
+        assertEquals(100_000, redeemed.principal)
+        assertTrue(redeemed.state.holdings.isEmpty())
+        assertEquals(0.0, redeemed.state.repoCarry, 1e-9)
+    }
+
+    @Test
+    fun `逆回购未到期不能提前赎回也不能重复买入`() {
+        val repo = StockAsset.REPO_GC001
+        val bought = StockState().buy(repo, 10, 10.0, 1_000, TEST_NOW)
+        assertTrue(bought.executed)
+
+        assertFalse(bought.state.buy(repo, 10, 10.0, 1_000, TEST_NOW).executed)
+        assertFalse(bought.state.sell(repo, 10, 10.0, NEXT_DAY).executed)
+        assertEquals(10, bought.state.holding(repo)?.quantity)
+    }
+
+    @Test
+    fun `融券借券费用按年化8%逐日计提并在还券时扣除`() {
+        val sold = StockState().shortSell(asset, 10, 20.0, coins = 1_000, TEST_NOW)
+        assertTrue(sold.executed)
+
+        // 首次调用只记录起息日，当天不计费。
+        val first = sold.state.accrueShortInterest(TEST_NOW)
+        assertEquals(0, first.interest)
+        assertEquals(
+            beijingDayIndex(TEST_NOW),
+            first.state.shortPosition(asset)!!.feeDay,
+        )
+
+        // 200 × 8% × 30 ÷ 365 = 1.32，取整 1 金币。
+        val month = first.state.accrueShortInterest(TEST_NOW + 30 * DAY_MILLIS)
         assertEquals(1, month.interest)
-        assertEquals(0.479, month.state.repoCarry, 0.01)
+        assertEquals(1, month.state.shortPosition(asset)!!.feeCoins)
+
+        val covered = month.state.coverShort(asset, 10, 18.0, NEXT_DAY + 30 * DAY_MILLIS)
+        // 保证金 100 + 盈利 20 - 费用 1 = 119。
+        assertEquals(119, covered.coinDelta)
+        assertEquals(20 - 1, covered.state.realizedCoins)
+        assertEquals(1, covered.state.history.first().fee)
+        assertEquals("买券还券", covered.state.history.first().note)
+        assertTrue(covered.state.shorts.isEmpty())
+    }
+
+    @Test
+    fun `维持担保比例把未结借券费用计入负债`() {
+        val now = TEST_NOW + 30 * DAY_MILLIS
+        val state = StockState()
+            .shortSell(asset, 10, 20.0, coins = 1_000, TEST_NOW)
+            .state
+            .accrueShortInterest(TEST_NOW)
+            .state
+            .accrueShortInterest(now)
+            .state
+        assertEquals(1, state.shortFeeTotal())
+        val liability = state.shortLiability(now) + state.shortFeeTotal()
+        val assets = 900 + state.shortValue(now)
+        assertEquals(
+            assets / liability.toDouble(),
+            state.maintenanceRatio(900, now)!!,
+            1e-9,
+        )
     }
 
     @Test
@@ -1040,6 +1130,8 @@ class StockModelsTest {
                     avgPrice = 20.0,
                     marginCoins = 50,
                     openedAt = TEST_NOW,
+                    feeCoins = 1,
+                    feeDay = beijingDayIndex(TEST_NOW),
                 ),
             ),
             repoAccruedDay = beijingDayIndex(TEST_NOW),

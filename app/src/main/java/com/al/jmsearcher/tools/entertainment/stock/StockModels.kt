@@ -528,6 +528,8 @@ internal enum class StockAsset(
     val optionIsCall: Boolean = true,
     val optionUnderlyingId: String? = null,
     val annualRate: Double = 0.0,
+    /** 逆回购期限（交易日数）；0 表示不是期限型品种。 */
+    val repoTermDays: Int = 0,
     /** 是否派发现金分红；股票、基金与 REITs 默认有。 */
     val paysDividend: Boolean =
         category == AssetCategory.STOCK ||
@@ -886,10 +888,11 @@ internal enum class StockAsset(
         volatility = 0.0,
         riskLabel = "极低",
         unit = "份",
-        note = "10 金币/份，按年化 1.8% 每日计息，随时可赎回（模拟）",
+        note = "10 金币/份，1 天期，年化 1.8%，到期本金与利息自动到账（模拟）",
         dailyLimit = 0.0,
         tPlusOne = false,
         annualRate = 0.018,
+        repoTermDays = 1,
     ),
     REPO_GC007(
         id = "repo_gc007",
@@ -902,10 +905,11 @@ internal enum class StockAsset(
         volatility = 0.0,
         riskLabel = "极低",
         unit = "份",
-        note = "10 金币/份，按年化 2.4% 每日计息，随时可赎回（模拟）",
+        note = "10 金币/份，7 天期，年化 2.4%，到期本金与利息自动到账（模拟）",
         dailyLimit = 0.0,
         tPlusOne = false,
         annualRate = 0.024,
+        repoTermDays = 7,
     ),
     ;
 
@@ -946,6 +950,24 @@ internal enum class StockAsset(
 
     /** 期货每天收盘后按结算价进行无负债结算。 */
     val isFutures: Boolean get() = category == AssetCategory.FUTURES
+
+    /**
+     * 逆回购的到期日：从 [openedDay] 起数 [repoTermDays] 个交易日。
+     *
+     * 周末与节假日不算交易日，例如周五买入 GC001 会在下周一到期。
+     */
+    fun repoMaturityDay(openedDay: Long): Long {
+        if (!isRepo || repoTermDays <= 0) return openedDay
+        // 旧存档没有建仓日；调用方会用计息日兜底，这里不推进日期。
+        if (openedDay <= 0L) return 0L
+        var day = openedDay
+        var remaining = repoTermDays
+        while (remaining > 0) {
+            day += 1
+            if (!exchange.closedOn(day)) remaining -= 1
+        }
+        return day
+    }
 
     /** 期权是否已过当月到期时点。 */
     fun optionExpired(now: Long): Boolean =
@@ -1811,8 +1833,33 @@ internal data class MarginInterestSettlement(
     val changed: Boolean get() = days > 0
 }
 
+/** 一笔到期自动赎回的国债逆回购。 */
+internal data class RepoRedemption(
+    val assetId: String,
+    val quantity: Int,
+    /** 回到可用资金的本金。 */
+    val principal: Int,
+)
+
 /** 国债逆回购的计息结果；[interest] 为本次结入金币的整数部分。 */
 internal data class RepoSettlement(
+    val state: StockState,
+    val interest: Int,
+    val days: Int,
+    /** 到期赎回返还的本金合计。 */
+    val principal: Int = 0,
+    val redemptions: List<RepoRedemption> = emptyList(),
+    /** 无持仓时重置计息基准，也需要写回存档。 */
+    val reset: Boolean = false,
+) {
+    val changed: Boolean get() = days > 0 || interest > 0 ||
+        redemptions.isNotEmpty() || reset
+
+    val cashDelta: Int get() = interest + principal
+}
+
+/** 融券借券费用的计息结果。 */
+internal data class ShortInterestSettlement(
     val state: StockState,
     val interest: Int,
     val days: Int,
@@ -1840,12 +1887,25 @@ internal data class ShortPosition(
     val openedAt: Long,
     /** 已经处理过的最近除权日；0 表示还没处理过。 */
     val dividendDay: Long = 0L,
+    /** 累计未结的融券借券费用。 */
+    val feeCoins: Int = 0,
+    /** 上一次计提融券费用的北京时间交易日；0 表示尚未开始计息。 */
+    val feeDay: Long = 0L,
 ) {
     /** 按现价计算的浮动盈亏，最多亏掉已冻结的保证金。 */
     fun pnl(asset: StockAsset, price: Double): Int {
         val raw = ((avgPrice - price) * asset.contractSize * quantity * asset.leverage)
             .roundToInt()
         return raw.coerceAtLeast(-marginCoins)
+    }
+
+    /** 按比例分摊后的融券费用。 */
+    fun feeFor(quantity: Int): Int {
+        if (quantity <= 0) return 0
+        if (quantity >= this.quantity) return feeCoins
+        return (feeCoins.toLong() * quantity / this.quantity)
+            .toInt()
+            .coerceIn(0, feeCoins)
     }
 
     /** 按比例分摊后的保证金。 */
@@ -1977,6 +2037,9 @@ internal data class StockState(
     /** 所有融券负债冻结的保证金合计。 */
     fun shortMarginTotal(): Int = shorts.values.sumOf { it.marginCoins }
 
+    /** 所有融券负债累计未结的借券费用。 */
+    fun shortFeeTotal(): Int = shorts.values.sumOf { it.feeCoins }
+
     /** 融券浮动盈亏合计，按保证金封顶。 */
     fun shortPnl(now: Long): Int =
         shorts.values.sumOf { position ->
@@ -2003,7 +2066,7 @@ internal data class StockState(
      * 融资欠款与按现价计算的融券市值。没有负债时返回 null。
      */
     fun maintenanceRatio(coins: Int, now: Long): Double? {
-        val liability = marginDebt.toDouble() + shortLiability(now)
+        val liability = marginDebt.toDouble() + shortLiability(now) + shortFeeTotal()
         if (liability <= 0.0) return null
         val assets = coins.coerceAtLeast(0) + marketValue(now) + shortValue(now)
         return assets / liability
@@ -2101,6 +2164,44 @@ internal data class StockState(
     }
 
     /**
+     * 按天补算融券借券费用，费用累计在 [ShortPosition.feeCoins] 上。
+     *
+     * 以融券卖出金额为基数、按年化 [SHORT_BORROW_RATE] 计提，首次调用只记录
+     * 起息日；还券时一次性从退回的保证金与盈亏中扣除。离开应用较久时最多
+     * 补算 90 天。
+     */
+    fun accrueShortInterest(now: Long): ShortInterestSettlement {
+        if (shorts.isEmpty()) return ShortInterestSettlement(this, 0, 0)
+        val today = beijingDayIndex(now)
+        var total = 0
+        var maxDays = 0
+        val updated = LinkedHashMap<String, ShortPosition>(shorts.size)
+        shorts.forEach { (assetId, position) ->
+            val asset = StockAsset.fromId(assetId)
+            if (asset == null || position.feeDay <= 0L) {
+                updated[assetId] = position.copy(feeDay = today)
+                return@forEach
+            }
+            val days = (today - position.feeDay).coerceIn(0L, 90L).toInt()
+            if (days <= 0) {
+                updated[assetId] = position
+                return@forEach
+            }
+            val base = position.avgPrice * asset.contractSize * position.quantity
+            val fee = (base * SHORT_BORROW_RATE * days / 365.0)
+                .roundToInt()
+                .coerceAtLeast(0)
+            updated[assetId] = position.copy(
+                feeCoins = position.feeCoins + fee,
+                feeDay = today,
+            )
+            total += fee
+            maxDays = maxOf(maxDays, days)
+        }
+        return ShortInterestSettlement(copy(shorts = updated), total, maxDays)
+    }
+
+    /**
      * 国债逆回购按日计息。
      *
      * 利息先累积在 [repoCarry] 中，满 1 金币才结入可用资金，避免每天
@@ -2112,28 +2213,71 @@ internal data class StockState(
             StockAsset.fromId(holding.assetId)?.isRepo == true
         }
         if (repos.isEmpty()) {
-            return if (repoAccruedDay == today) {
+            return if (repoAccruedDay == today && repoCarry == 0.0) {
                 RepoSettlement(this, 0, 0)
             } else {
-                RepoSettlement(copy(repoAccruedDay = today, repoCarry = 0.0), 0, 0)
+                RepoSettlement(
+                    state = copy(repoAccruedDay = today, repoCarry = 0.0),
+                    interest = 0,
+                    days = 0,
+                    reset = true,
+                )
             }
         }
         if (repoAccruedDay <= 0L) {
-            return RepoSettlement(copy(repoAccruedDay = today), 0, 0)
+            return RepoSettlement(copy(repoAccruedDay = today), 0, 0, reset = true)
         }
-        val days = (today - repoAccruedDay).coerceIn(0L, 30L).toInt()
-        if (days <= 0) return RepoSettlement(this, 0, 0)
         var carry = repoCarry
+        var principal = 0
+        var maxDays = 0
+        var state = this
+        val redemptions = ArrayList<RepoRedemption>(repos.size)
         repos.forEach { holding ->
             val asset = StockAsset.fromId(holding.assetId) ?: return@forEach
-            carry += holding.marketValue(asset, asset.priceAt(now)) *
-                asset.annualRate * days / 365.0
+            // 到期日按交易日推算；到期后不再计息，本金与利息一起到账。
+            val opened = holding.openedDay.takeIf { it > Long.MIN_VALUE && it > 0L }
+                ?: repoAccruedDay
+            val maturity = asset.repoMaturityDay(opened)
+            val start = maxOf(repoAccruedDay, opened)
+            val end = minOf(today, maturity)
+            val days = (end - start).coerceAtLeast(0L).toInt()
+            if (days > 0) {
+                carry += holding.costBasis(asset) * asset.annualRate * days / 365.0
+                maxDays = maxOf(maxDays, days)
+            }
+            if (today >= maturity) {
+                val returned = holding.costBasis(asset)
+                principal += returned
+                redemptions += RepoRedemption(asset.id, holding.quantity, returned)
+                val record = StockTrade(
+                    timeMillis = maturity * DAY_MILLIS - BEIJING_OFFSET_MILLIS +
+                        9 * 3_600_000L,
+                    assetId = asset.id,
+                    isBuy = false,
+                    quantity = holding.quantity,
+                    price = holding.avgPrice,
+                    amount = returned,
+                    fee = 0,
+                    tax = 0,
+                    note = "逆回购到期",
+                )
+                state = state.copy(
+                    holdings = state.holdings - asset.id,
+                    history = (listOf(record) + state.history).take(MAX_TRADE_HISTORY),
+                )
+            }
         }
         val interest = floor(carry + 1e-9).toInt().coerceAtLeast(0)
+        val stillHolding = repos.any { state.holdings.containsKey(it.assetId) }
         return RepoSettlement(
-            state = copy(repoAccruedDay = today, repoCarry = carry - interest),
+            state = state.copy(
+                repoAccruedDay = today,
+                repoCarry = if (stillHolding) carry - interest else 0.0,
+            ),
             interest = interest,
-            days = days,
+            days = maxDays,
+            principal = principal,
+            redemptions = redemptions,
         )
     }
 
@@ -2541,6 +2685,9 @@ internal data class StockState(
             openedAt = old?.openedAt ?: timeMillis,
             // 加空同样不能清零已处理的除权日，否则会重复扣应付分红。
             dividendDay = old?.dividendDay ?: 0L,
+            // 已累计的借券费用不能因加空而清零。
+            feeCoins = old?.feeCoins ?: 0,
+            feeDay = old?.feeDay ?: 0L,
         )
         val record = StockTrade(
             timeMillis = timeMillis,
@@ -2576,12 +2723,13 @@ internal data class StockState(
         val count = quantity.coerceIn(0, position.quantity)
         if (count == 0) return TradeResult(this)
         val margin = position.marginFor(count)
+        val fee = position.feeFor(count)
         // 亏损最多亏掉这部分保证金，不会倒欠模拟券商。
         val pnl = ((position.avgPrice - price) *
             asset.contractSize * count * asset.leverage)
             .roundToInt()
             .coerceAtLeast(-margin)
-        val refund = (margin + pnl).coerceAtLeast(0)
+        val refund = (margin + pnl - fee).coerceAtLeast(0)
         val remaining = position.quantity - count
         val updated = if (remaining <= 0) {
             shorts - asset.id
@@ -2590,6 +2738,7 @@ internal data class StockState(
                 asset.id to position.copy(
                     quantity = remaining,
                     marginCoins = position.marginCoins - margin,
+                    feeCoins = position.feeCoins - fee,
                 )
                 )
         }
@@ -2600,7 +2749,7 @@ internal data class StockState(
             quantity = count,
             price = price,
             amount = (price * asset.contractSize * count).roundToInt(),
-            fee = 0,
+            fee = fee,
             tax = 0,
             note = note,
         )
@@ -2608,7 +2757,7 @@ internal data class StockState(
             state = copy(
                 shorts = updated,
                 trades = trades + 1,
-                realizedCoins = realizedCoins + pnl,
+                realizedCoins = realizedCoins + pnl - fee,
                 history = (listOf(record) + history).take(MAX_TRADE_HISTORY),
             ),
             coinDelta = refund,
@@ -2653,6 +2802,9 @@ internal data class StockState(
     ): TradeResult {
         val count = quantity.coerceAtLeast(0)
         if (count == 0) return TradeResult(this)
+        // 同一期限的逆回购一次只持有一笔，到期自动到账后再买。
+        val existingRepo = holdings[asset.id]?.quantity ?: 0
+        if (asset.isRepo && existingRepo > 0) return TradeResult(this)
         // 当月期权到期后不再接受新开仓，等下一个月的合约。
         if (asset.isOption && asset.optionExpired(timeMillis)) return TradeResult(this)
         val amount = asset.buyAmount(count, price)
@@ -2739,6 +2891,8 @@ internal data class StockState(
         note: String = "",
     ): TradeResult {
         val holding = holdings[asset.id] ?: return TradeResult(this)
+        // 逆回购不能提前赎回，到期后由 settleRepoInterest 自动返还本金与利息。
+        if (asset.isRepo) return TradeResult(this)
         if (asset.isOption && asset.optionExpired(timeMillis)) return TradeResult(this)
         val day = beijingDayIndex(timeMillis)
         val count = quantity.coerceIn(0, holding.sellable(asset, day))
@@ -2907,6 +3061,9 @@ private fun dividendTax(gross: Int, holdingDays: Long): Int = when {
 
 /** 融资年化利息约 18.25%，折算成每日 0.05%。 */
 internal const val MARGIN_DAILY_RATE = 0.0005
+
+/** 融券借券费用年化 8%，按融券卖出金额逐日计提。 */
+private const val SHORT_BORROW_RATE = 0.08
 
 /** 维持担保比例的追保警戒线：低于 150% 不再新增融资融券。 */
 internal const val MARGIN_WARNING_RATIO = 1.5

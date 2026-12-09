@@ -107,6 +107,8 @@ internal fun encodeStockState(state: StockState): String {
                 put("marginCoins", position.marginCoins)
                 put("openedAt", position.openedAt)
                 if (position.dividendDay > 0L) put("dividendDay", position.dividendDay)
+                if (position.feeCoins > 0) put("feeCoins", position.feeCoins)
+                if (position.feeDay > 0L) put("feeDay", position.feeDay)
             },
         )
     }
@@ -224,6 +226,8 @@ internal fun decodeStockState(raw: String?): StockState {
                     marginCoins = marginCoins,
                     openedAt = item.optLong("openedAt", 0L),
                     dividendDay = item.optLong("dividendDay", 0L).coerceAtLeast(0L),
+                    feeCoins = item.optInt("feeCoins", 0).coerceAtLeast(0),
+                    feeDay = item.optLong("feeDay", 0L).coerceAtLeast(0L),
                 )
             }
         }

@@ -237,8 +237,16 @@ object StockTool : Tool {
             val repo = state.settleRepoInterest(time)
             if (repo.changed) {
                 state = repo.state
-                if (repo.interest > 0) {
-                    cashDelta += repo.interest
+                cashDelta += repo.cashDelta
+                if (repo.redemptions.isNotEmpty()) {
+                    val parts = repo.redemptions.map { item ->
+                        val asset = StockAsset.fromId(item.assetId)
+                        val name = asset?.displayName ?: item.assetId
+                        "$name ${item.quantity}份 到期，本金 ${item.principal} 金币"
+                    }
+                    messages += "国债逆回购到期：" + parts.joinToString("；") +
+                        if (repo.interest > 0) "；本期利息 +${repo.interest} 金币" else ""
+                } else if (repo.interest > 0) {
                     messages += "国债逆回购利息 +${repo.interest} 金币"
                 }
             }
@@ -247,6 +255,13 @@ object StockTool : Tool {
                 state = margin.state
                 if (margin.interest > 0) {
                     messages += "融资利息 ${margin.interest} 金币已计入负债"
+                }
+            }
+            val shortFee = state.accrueShortInterest(time)
+            if (shortFee.changed) {
+                state = shortFee.state
+                if (shortFee.interest > 0) {
+                    messages += "融券费用 ${shortFee.interest} 金币已计入负债"
                 }
             }
             val futures = state.settleFutures((coins ?: 0) + cashDelta, time)
@@ -842,15 +857,18 @@ object StockTool : Tool {
                         Text(
                             "融资融券：融资最多借到与自有资金等额，日息 0.05%，卖出款" +
                                 "优先还债；融券卖出冻结 50% 保证金（杠杆品种按保证金比例），" +
-                                "价格下跌盈利、上涨亏损，最多亏掉保证金。维持担保比例按（可用资金 + " +
-                                "持仓市值 + 融券保证金与浮盈）/（融资负债 + 融券市值）计算：" +
+                                "价格下跌盈利、上涨亏损，最多亏掉保证金；借券期间按年化 8% " +
+                                "每日计提借券费用，还券时连同盈亏一起结算。维持担保比例按（可用资金 + " +
+                                "持仓市值 + 融券保证金与浮盈）/（融资负债 + 融券市值 + 借券费用）计算：" +
                                 "低于 150% 不能再新增融资融券并提示追保，低于 130% 会自动" +
                                 "卖出可卖持仓还债、买券还券，成交记录标注「强制平仓」。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
-                            "国债逆回购：按份买入，10 金币/份，按年化利率每日计息，" +
-                                "利息满 1 金币后计入可用资金；可随时赎回本金。",
+                            "国债逆回购：GC001 为 1 天期、GC007 为 7 天期，10 金币/份，按年化" +
+                                "利率每日计息；到期日按交易日顺延，利息按实际占用天数（含周末）" +
+                                "计算，到期后本金与利息自动回到可用资金。未到期不能提前赎回，" +
+                                "同一期限到期前不能重复买入。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -1438,6 +1456,8 @@ private fun AssetDetailCard(
     val maxBuy = asset.maxBuyQuantity(coins, price)
     val canBuyOne = coins >= asset.buyCost(1, price)
     val canBuyTen = coins >= asset.buyCost(10, price)
+    // 同一期逆回购到期前不能加仓，到期自动到账后再买。
+    val repoLocked = asset.isRepo && holding != null
     val pnl = holding?.unrealizedPnl(asset, price) ?: 0
     val optionExpired = asset.optionExpired(now)
     val canOpen = !optionExpired
@@ -1730,7 +1750,8 @@ private fun AssetDetailCard(
                     Text(
                         text = "融券 ${short.quantity}${asset.unit} · 卖出均价 " +
                             "${asset.priceText(short.avgPrice)} · 保证金 " +
-                            "${formatCoins(short.marginCoins)} 金币",
+                            "${formatCoins(short.marginCoins)} 金币 · 费用 " +
+                            "${formatCoins(short.feeCoins)} 金币",
                         style = MaterialTheme.typography.labelSmall,
                         color = GOLD_COLOR,
                     )
@@ -1762,7 +1783,12 @@ private fun AssetDetailCard(
                         append(" · 到期按内在价值自动结算")
                     }
                     if (asset.isRepo) {
-                        append(" · 按持有天数计息，可随时赎回")
+                        append(" · 到期自动返还本金与利息")
+                        holding?.let {
+                            if (it.openedDay > 0L) {
+                                append("（${formatDayLabel(asset.repoMaturityDay(it.openedDay))}）")
+                            }
+                        }
                     }
                     append(" · 振幅 ")
                     append(formatUnsignedPercent(stats.amplitudePercent))
@@ -1774,7 +1800,7 @@ private fun AssetDetailCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { onRequestBuy(1) },
-                    enabled = canOpen && canBuyOne,
+                    enabled = canOpen && !repoLocked && canBuyOne,
                     contentPadding = compactPadding,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -1782,7 +1808,7 @@ private fun AssetDetailCard(
                 }
                 OutlinedButton(
                     onClick = { onRequestBuy(10) },
-                    enabled = canOpen && canBuyTen,
+                    enabled = canOpen && !repoLocked && canBuyTen,
                     contentPadding = compactPadding,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -1790,37 +1816,39 @@ private fun AssetDetailCard(
                 }
                 Button(
                     onClick = { onRequestBuy(maxBuy) },
-                    enabled = canOpen && maxBuy > 0,
+                    enabled = canOpen && !repoLocked && maxBuy > 0,
                     contentPadding = compactPadding,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("买满", style = MaterialTheme.typography.labelMedium)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { onRequestSell(1) },
-                    enabled = canOpen && sellable >= 1,
-                    contentPadding = compactPadding,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("卖 1", style = MaterialTheme.typography.labelMedium)
-                }
-                OutlinedButton(
-                    onClick = { onRequestSell(10) },
-                    enabled = canOpen && sellable >= 10,
-                    contentPadding = compactPadding,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("卖 10", style = MaterialTheme.typography.labelMedium)
-                }
-                Button(
-                    onClick = { onRequestSell(sellable) },
-                    enabled = canOpen && sellable > 0,
-                    contentPadding = compactPadding,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (asset.isRepo) "赎回" else "全卖", style = MaterialTheme.typography.labelMedium)
+            if (!asset.isRepo) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onRequestSell(1) },
+                        enabled = canOpen && sellable >= 1,
+                        contentPadding = compactPadding,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("卖 1", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { onRequestSell(10) },
+                        enabled = canOpen && sellable >= 10,
+                        contentPadding = compactPadding,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("卖 10", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Button(
+                        onClick = { onRequestSell(sellable) },
+                        enabled = canOpen && sellable > 0,
+                        contentPadding = compactPadding,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("全卖", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
             if (!asset.isOption && !asset.isRepo) {
@@ -2692,7 +2720,8 @@ private fun ShortPositionsSection(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "保证金 ${formatCoins(state.shortMarginTotal())} 金币",
+                text = "保证金 ${formatCoins(state.shortMarginTotal())} 金币 · " +
+                    "费用 ${formatCoins(state.shortFeeTotal())} 金币",
                 style = MaterialTheme.typography.labelSmall,
                 color = GOLD_COLOR,
             )
@@ -2724,7 +2753,8 @@ private fun ShortPositionsSection(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "保证金 ${position.marginCoins} 金币 · 浮动 " +
+                            text = "保证金 ${position.marginCoins} 金币 · 费用 " +
+                                "${position.feeCoins} 金币 · 浮动 " +
                                 "${formatSignedCoins(pnl)} 金币",
                             style = MaterialTheme.typography.labelSmall,
                             color = pnlColor(pnl),
@@ -2943,7 +2973,10 @@ private fun OrderConfirmDialog(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                OrderRow("盘口均价", "${order.asset.priceText(order.price)} 金币")
+                OrderRow(
+                    label = if (order.asset.isRepo) "成交价" else "盘口均价",
+                    value = "${order.asset.priceText(order.price)} 金币",
+                )
                 OrderRow("相对现价", formatPercent(order.slippagePercent))
                 OrderRow("成交数量", "${order.quantity}${order.asset.unit}")
                 if (order.partial) {
@@ -2967,12 +3000,16 @@ private fun OrderConfirmDialog(
                 )
                 OrderRow("成交后可用资金", "${formatCoins(order.afterCoins)} 金币")
                 Text(
-                    text = if (order.isBuy) {
-                        "市价买入从卖一逐档吃单，成交价可能略高于现价；" +
-                            "盘口挂单不足时只能部分成交。"
-                    } else {
-                        "市价卖出从买一逐档吃单，成交价可能略低于现价；" +
-                            "盘口挂单不足时只能部分成交。"
+                    text = when {
+                        order.asset.isRepo ->
+                            "逆回购按固定价成交，${order.asset.repoTermDays} 个交易日后到期" +
+                                "（遇周末顺延），本金与利息自动回到可用资金。"
+                        order.isBuy ->
+                            "市价买入从卖一逐档吃单，成交价可能略高于现价；" +
+                                "盘口挂单不足时只能部分成交。"
+                        else ->
+                            "市价卖出从买一逐档吃单，成交价可能略低于现价；" +
+                                "盘口挂单不足时只能部分成交。"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -3318,7 +3355,8 @@ private fun MarginTradeDialog(
     } else {
         0
     }
-    val coverRefund = (coverMargin + coverPnl).coerceAtLeast(0)
+    val coverFee = short?.feeFor(execCount) ?: 0
+    val coverRefund = (coverMargin + coverPnl - coverFee).coerceAtLeast(0)
     val onePercentPnl = if (execCount > 0) {
         (execPrice * 0.01 * asset.contractSize * execCount * asset.leverage).toInt()
     } else {
@@ -3452,8 +3490,8 @@ private fun MarginTradeDialog(
                         )
                         OrderRow("成交价下跌 1% 约赚", "${formatCoins(onePercentPnl)} 金币")
                         Text(
-                            text = "融券是先卖后买：价格下跌才盈利，上涨会亏损，" +
-                                "最多亏掉这笔保证金。还券时退回保证金并结算盈亏。",
+                            text = "融券是先卖后买：价格下跌才盈利，上涨会亏损，最多亏掉这笔保证金。" +
+                                "持有期间按年化 8% 计提借券费用，还券时连同盈亏一起结算。",
                             style = MaterialTheme.typography.labelSmall,
                             color = GOLD_COLOR,
                         )
@@ -3467,6 +3505,9 @@ private fun MarginTradeDialog(
                             value = "${formatSignedCoins(coverPnl)} 金币",
                             strong = true,
                         )
+                        if (coverFee > 0) {
+                            OrderRow("融券费用", "${formatCoins(coverFee)} 金币")
+                        }
                         OrderRow(
                             label = "预计退回",
                             value = "${formatCoins(coverRefund)} 金币",
