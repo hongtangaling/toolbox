@@ -19,7 +19,7 @@ private val Context.stockDataStore: DataStore<Preferences> by
 /**
  * 模拟股市的持仓存档。
  *
- * 只保存持仓、成交次数和已实现盈亏；现金就是农场金币，存在农场自己的
+ * 只保存持仓、成交统计与最近成交记录；现金就是农场金币，存在农场自己的
  * DataStore 里，两个工具读写同一笔钱，不需要额外对账。
  */
 internal class StockStore(context: Context) {
@@ -53,6 +53,23 @@ internal fun encodeStockState(state: StockState): String {
                 put("asset", holding.assetId)
                 put("quantity", holding.quantity)
                 put("avgPrice", holding.avgPrice)
+                put("todayBought", holding.todayBought)
+                put("boughtDay", holding.boughtDay)
+            },
+        )
+    }
+    val history = JSONArray()
+    state.history.take(MAX_TRADE_HISTORY).forEach { trade ->
+        history.put(
+            JSONObject().apply {
+                put("time", trade.timeMillis)
+                put("asset", trade.assetId)
+                put("buy", trade.isBuy)
+                put("quantity", trade.quantity)
+                put("price", trade.price)
+                put("amount", trade.amount)
+                put("fee", trade.fee)
+                put("tax", trade.tax)
             },
         )
     }
@@ -60,6 +77,7 @@ internal fun encodeStockState(state: StockState): String {
         put("trades", state.trades)
         put("realizedCoins", state.realizedCoins)
         put("holdings", holdings)
+        put("history", history)
     }.toString()
 }
 
@@ -67,11 +85,11 @@ internal fun decodeStockState(raw: String?): StockState {
     if (raw.isNullOrBlank()) return StockState()
     return runCatching {
         val json = JSONObject(raw)
-        val array = json.optJSONArray("holdings")
         val holdings = LinkedHashMap<String, StockHolding>()
-        if (array != null) {
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
+        val holdingArray = json.optJSONArray("holdings")
+        if (holdingArray != null) {
+            for (index in 0 until holdingArray.length()) {
+                val item = holdingArray.optJSONObject(index) ?: continue
                 val asset = StockAsset.fromId(item.optString("asset")) ?: continue
                 val quantity = item.optInt("quantity", 0)
                 val avgPrice = item.optDouble("avgPrice", 0.0)
@@ -80,6 +98,31 @@ internal fun decodeStockState(raw: String?): StockState {
                     assetId = asset.id,
                     quantity = quantity,
                     avgPrice = avgPrice,
+                    todayBought = item.optInt("todayBought", 0)
+                        .coerceIn(0, quantity),
+                    boughtDay = item.optLong("boughtDay", Long.MIN_VALUE),
+                )
+            }
+        }
+        val history = ArrayList<StockTrade>()
+        val historyArray = json.optJSONArray("history")
+        if (historyArray != null) {
+            for (index in 0 until historyArray.length()) {
+                if (history.size >= MAX_TRADE_HISTORY) break
+                val item = historyArray.optJSONObject(index) ?: continue
+                val asset = StockAsset.fromId(item.optString("asset")) ?: continue
+                val quantity = item.optInt("quantity", 0)
+                val price = item.optDouble("price", 0.0)
+                if (quantity <= 0 || price <= 0.0) continue
+                history += StockTrade(
+                    timeMillis = item.optLong("time", 0L),
+                    assetId = asset.id,
+                    isBuy = item.optBoolean("buy", true),
+                    quantity = quantity,
+                    price = price,
+                    amount = item.optInt("amount", 0).coerceAtLeast(0),
+                    fee = item.optInt("fee", 0).coerceAtLeast(0),
+                    tax = item.optInt("tax", 0).coerceAtLeast(0),
                 )
             }
         }
@@ -87,6 +130,7 @@ internal fun decodeStockState(raw: String?): StockState {
             holdings = holdings,
             trades = json.optInt("trades", 0).coerceAtLeast(0),
             realizedCoins = json.optInt("realizedCoins", 0),
+            history = history,
         )
     }.getOrDefault(StockState())
 }
