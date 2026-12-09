@@ -97,6 +97,11 @@ internal fun encodeStockState(state: StockState): String {
                 put("validUntil", order.validUntil)
                 put("frozenCoins", order.frozenCoins)
                 if (order.lastFillAt > 0L) put("lastFillAt", order.lastFillAt)
+                if (order.triggerPrice > 0.0) {
+                    put("triggerPrice", order.triggerPrice)
+                    put("triggerAbove", order.triggerAbove)
+                    if (order.triggeredAt > 0L) put("triggeredAt", order.triggeredAt)
+                }
             },
         )
     }
@@ -216,6 +221,11 @@ internal fun decodeStockState(raw: String?): StockState {
                         0
                     },
                     lastFillAt = item.optLong("lastFillAt", 0L).coerceAtLeast(0L),
+                    triggerPrice = item.optDouble("triggerPrice", 0.0)
+                        .coerceAtLeast(0.0),
+                    triggerAbove = item.optBoolean("triggerAbove", false),
+                    triggeredAt = item.optLong("triggeredAt", 0L)
+                        .coerceAtLeast(0L),
                 )
             }
         }

@@ -1786,7 +1786,16 @@ internal data class StockOrder(
     val frozenCoins: Int = 0,
     /** 上一次部分成交的时点；用于避免同一份盘口快照被重复吃单。 */
     val lastFillAt: Long = 0L,
-)
+    /** 条件单的触发价；0 表示普通限价委托。 */
+    val triggerPrice: Double = 0.0,
+    /** 触发方向：true 表示涨到触发价及以上，false 表示跌到及以下。 */
+    val triggerAbove: Boolean = false,
+    /** 条件单触发的时间；0 表示尚未触发。 */
+    val triggeredAt: Long = 0L,
+) {
+    /** 是否为止损 / 止盈一类的条件单。 */
+    val isConditional: Boolean get() = triggerPrice > 0.0
+}
 
 /** 一笔挂单成交的摘要，用于界面提示。 */
 internal data class OrderFill(
@@ -1799,15 +1808,28 @@ internal data class OrderFill(
     val remaining: Int = 0,
 )
 
+/** 一笔条件单触发后按市价成交的摘要。 */
+internal data class OrderTrigger(
+    val assetId: String,
+    val isBuy: Boolean,
+    val quantity: Int,
+    val triggerPrice: Double,
+    /** 触发后实际成交的盘口价；跳空时可能与触发价不同。 */
+    val fillPrice: Double,
+    val triggerAbove: Boolean,
+    val timeMillis: Long,
+)
+
 /** 撮合结果：[state] 已移除成交/过期委托，[cashDelta] 是应退回或到账的金币。 */
 internal data class OrderSettlement(
     val state: StockState,
     val cashDelta: Int,
     val fills: List<OrderFill>,
     val expired: List<StockOrder>,
+    val triggers: List<OrderTrigger> = emptyList(),
 ) {
     val changed: Boolean
-        get() = fills.isNotEmpty() || expired.isNotEmpty()
+        get() = fills.isNotEmpty() || expired.isNotEmpty() || triggers.isNotEmpty()
 }
 
 /** 强制卖出取买一；没有盘口时退回现价。 */
@@ -1866,6 +1888,72 @@ private fun StockAsset.limitQuote(
     if (filled <= 0) return null
     val average = (notional / filled / tickSize).roundToInt() * tickSize
     return MarketQuote(average, filled, reference)
+}
+
+/**
+ * 条件单从挂出到 [now] 之间第一次满足触发条件的时点。
+ *
+ * 已触发过的委托直接返回原触发时间；未触发时按分钟回放（与限价单的
+ * 补算一致），集合竞价阶段不触发，停牌期间跳过。
+ */
+private fun StockOrder.conditionTriggerTime(
+    asset: StockAsset,
+    now: Long,
+    backfill: Boolean,
+): Long? {
+    if (triggeredAt > 0L) return triggeredAt
+    if (!isConditional) return null
+    val end = minOf(now, validUntil)
+    if (end < placedAt) return null
+    if (!backfill) {
+        // 条件单触发后是市价委托，集合竞价与收盘集合竞价都不接受。
+        if (!asset.marketState(now).isOpen) return null
+        return now.takeIf { asset.conditionHit(it, triggerPrice, triggerAbove) }
+    }
+    var time = placedAt + MINUTE_MILLIS
+    while (time <= end) {
+        val market = asset.marketState(time)
+        if (market.isOpen) {
+            if (asset.conditionHit(time, triggerPrice, triggerAbove)) return time
+            time += MINUTE_MILLIS
+        } else if (market.isHalted) {
+            // 停牌期间不触发，复牌后按当时的行情重新判断。
+            time += MINUTE_MILLIS
+        } else {
+            // 跳过集合竞价、午休、收盘和节假日，避免逐分钟空转。
+            time = maxOf(market.nextOpen, time + MINUTE_MILLIS)
+        }
+    }
+    return null
+}
+
+/** 触发时刻的最后一笔价格是否满足条件。 */
+private fun StockAsset.conditionHit(
+    time: Long,
+    triggerPrice: Double,
+    triggerAbove: Boolean,
+): Boolean {
+    val price = priceAt(time)
+    return if (triggerAbove) {
+        price >= triggerPrice - 1e-9
+    } else {
+        price <= triggerPrice + 1e-9
+    }
+}
+
+/** 条件单触发后按对手价一次性成交（市价）。 */
+private fun StockOrder.conditionFill(
+    asset: StockAsset,
+    matchTime: Long,
+): MarketQuote? {
+    if (asset.marketState(matchTime).isHalted) return null
+    val price = if (isBuy) {
+        asset.forceCoverPrice(matchTime)
+    } else {
+        asset.forceSellPrice(matchTime)
+    }
+    if (price <= 0.0) return null
+    return MarketQuote(price, quantity, price)
 }
 
 private fun StockOrder.findFill(
@@ -2222,8 +2310,60 @@ internal data class StockState(
         val remaining = ArrayList<StockOrder>(orders.size)
         val fills = ArrayList<OrderFill>()
         val expired = ArrayList<StockOrder>()
+        val triggers = ArrayList<OrderTrigger>()
         orders.sortedBy { it.placedAt }.forEach { order ->
             val asset = StockAsset.fromId(order.assetId) ?: return@forEach
+            if (order.isConditional) {
+                val triggerTime = order.conditionTriggerTime(asset, now, backfill)
+                if (triggerTime == null) {
+                    if (now >= order.validUntil) {
+                        expired += order
+                        if (order.isBuy) cashDelta += order.frozenCoins
+                    } else {
+                        remaining += order
+                    }
+                    return@forEach
+                }
+                val quote = order.conditionFill(asset, triggerTime)
+                if (quote == null) {
+                    // 触发时暂时没有对手价（例如停牌边界），保留触发状态等下一轮。
+                    if (now >= order.validUntil) {
+                        expired += order.copy(triggeredAt = triggerTime)
+                        if (order.isBuy) cashDelta += order.frozenCoins
+                    } else {
+                        remaining += order.copy(triggeredAt = triggerTime)
+                    }
+                    return@forEach
+                }
+                val result = if (order.isBuy) {
+                    state.buy(asset, order.quantity, quote.price, Int.MAX_VALUE, triggerTime)
+                } else {
+                    state.sell(asset, order.quantity, quote.price, triggerTime)
+                }
+                if (!result.executed) {
+                    // T+1 或持仓已被其他委托占用时先保留，下一次轮询再试；
+                    // 已过有效期的直接撤销，避免永远卡在列表里。
+                    if (now >= order.validUntil) {
+                        expired += order.copy(triggeredAt = triggerTime)
+                        if (order.isBuy) cashDelta += order.frozenCoins
+                    } else {
+                        remaining += order.copy(triggeredAt = triggerTime)
+                    }
+                    return@forEach
+                }
+                state = result.state
+                cashDelta += order.frozenCoins + result.coinDelta
+                triggers += OrderTrigger(
+                    assetId = order.assetId,
+                    isBuy = order.isBuy,
+                    quantity = result.quantity,
+                    triggerPrice = order.triggerPrice,
+                    fillPrice = quote.price,
+                    triggerAbove = order.triggerAbove,
+                    timeMillis = triggerTime,
+                )
+                return@forEach
+            }
             val fill = order.findFill(asset, now, backfill)
             if (fill == null) {
                 if (now >= order.validUntil) {
@@ -2269,6 +2409,7 @@ internal data class StockState(
             cashDelta = cashDelta,
             fills = fills,
             expired = expired,
+            triggers = triggers,
         )
     }
 

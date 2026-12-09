@@ -733,6 +733,165 @@ class StockModelsTest {
     }
 
     @Test
+    fun `条件委托随存档一起保存`() {
+        val trigger = asset.priceAt(TEST_NOW) * 0.95
+        val conditional = order(
+            isBuy = false,
+            quantity = 10,
+            limitPrice = trigger,
+            triggerPrice = trigger,
+            triggerAbove = false,
+            triggeredAt = TEST_NOW,
+        )
+        val restored = decodeStockState(
+            encodeStockState(StockState(orders = listOf(conditional))),
+        )
+        assertEquals(conditional, restored.orders.single())
+        assertTrue(restored.orders.single().isConditional)
+    }
+
+    @Test
+    fun `条件单跌到触发价后按买一市价卖出`() {
+        val bought = StockState()
+            .buy(asset, quantity = 10, price = 20.0, availableCoins = 10_000,
+                timeMillis = TEST_NOW - DAY_MILLIS)
+            .state
+        val current = asset.priceAt(TEST_NOW)
+        val bid = asset.orderBook(TEST_NOW)!!.bids.first { it.quantity > 0 }.price
+        val trigger = current + 0.01
+        val settlement = bought.copy(
+            orders = listOf(
+                order(
+                    isBuy = false,
+                    quantity = 10,
+                    limitPrice = trigger,
+                    triggerPrice = trigger,
+                    triggerAbove = false,
+                ),
+            ),
+        ).matchOrders(TEST_NOW)
+
+        assertTrue(settlement.changed)
+        assertTrue(settlement.state.orders.isEmpty())
+        assertEquals(0, settlement.state.quantity(asset))
+        val triggered = settlement.triggers.single()
+        assertFalse(triggered.isBuy)
+        assertEquals(10, triggered.quantity)
+        assertEquals(trigger, triggered.triggerPrice, 1e-9)
+        assertEquals(bid, triggered.fillPrice, 1e-9)
+    }
+
+    @Test
+    fun `条件单涨到触发价后按卖一市价买入并退回多冻结资金`() {
+        val current = asset.priceAt(TEST_NOW)
+        val ask = asset.orderBook(TEST_NOW)!!.asks.first { it.quantity > 0 }.price
+        val trigger = (current - 0.01).coerceAtLeast(asset.tickSize)
+        val upper = asset.previousClosePrice(TEST_NOW) * (1.0 + asset.dailyLimit)
+        val frozen = asset.buyCost(10, upper)
+        val settlement = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = 10,
+                    limitPrice = trigger,
+                    frozenCoins = frozen,
+                    triggerPrice = trigger,
+                    triggerAbove = true,
+                ),
+            ),
+        ).matchOrders(TEST_NOW)
+
+        assertTrue(settlement.changed)
+        assertEquals(10, settlement.state.quantity(asset))
+        assertTrue(settlement.state.orders.isEmpty())
+        val triggered = settlement.triggers.single()
+        assertTrue(triggered.isBuy)
+        assertEquals(ask, triggered.fillPrice, 1e-9)
+        assertEquals(frozen - asset.buyCost(10, ask), settlement.cashDelta)
+        assertTrue(settlement.cashDelta > 0)
+    }
+
+    @Test
+    fun `条件单收盘仍未触发自动撤单并退回冻结资金`() {
+        val current = asset.priceAt(TEST_NOW)
+        val trigger = (current * 0.5).coerceAtLeast(asset.tickSize)
+        val frozen = asset.buyCost(10, current * 1.1)
+        val settlement = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = 10,
+                    limitPrice = trigger,
+                    frozenCoins = frozen,
+                    triggerPrice = trigger,
+                    triggerAbove = false,
+                ),
+            ),
+        ).matchOrders(dayAt(0, 15, 30))
+
+        assertTrue(settlement.changed)
+        assertTrue(settlement.triggers.isEmpty())
+        assertEquals(1, settlement.expired.size)
+        assertEquals(frozen, settlement.cashDelta)
+        assertTrue(settlement.state.orders.isEmpty())
+    }
+
+    @Test
+    fun `条件单触发后因 T+1 无法成交会在收盘时撤单`() {
+        // 今日买入的持仓当天不能卖，条件单即使触发也无法成交。
+        val bought = StockState()
+            .buy(asset, quantity = 10, price = 20.0, availableCoins = 10_000,
+                timeMillis = TEST_NOW)
+            .state
+        // 用涨停价作为「跌到」触发价，当日行情必然满足。
+        val trigger = asset.previousClosePrice(TEST_NOW) * (1.0 + asset.dailyLimit)
+        val conditional = order(
+            isBuy = false,
+            quantity = 10,
+            limitPrice = trigger,
+            triggerPrice = trigger,
+            triggerAbove = false,
+        )
+        val triggered = bought.copy(orders = listOf(conditional))
+            .matchOrders(TEST_NOW + 5 * MINUTE, backfill = true)
+        assertTrue(triggered.triggers.isEmpty())
+        assertEquals(1, triggered.state.orders.size)
+        assertTrue(triggered.state.orders.single().triggeredAt > 0L)
+
+        val closed = triggered.state.matchOrders(dayAt(0, 15, 30))
+        assertTrue(closed.state.orders.isEmpty())
+        assertEquals(1, closed.expired.size)
+    }
+
+    @Test
+    fun `离开应用期间条件单触及触发价也会补算成交`() {
+        val bought = StockState()
+            .buy(asset, quantity = 10, price = 20.0, availableCoins = 10_000,
+                timeMillis = TEST_NOW - DAY_MILLIS)
+            .state
+        val later = TEST_NOW + 30 * MINUTE
+        // 以半小时后的价格作为「跌到」触发价，回放到该时刻必然满足。
+        val trigger = asset.priceAt(later)
+        val settlement = bought.copy(
+            orders = listOf(
+                order(
+                    isBuy = false,
+                    quantity = 10,
+                    limitPrice = trigger,
+                    triggerPrice = trigger,
+                    triggerAbove = false,
+                ),
+            ),
+        ).matchOrders(later, backfill = true)
+
+        assertTrue(settlement.changed)
+        assertEquals(0, settlement.state.quantity(asset))
+        val triggered = settlement.triggers.single()
+        assertTrue(triggered.timeMillis in (TEST_NOW + MINUTE)..later)
+        assertTrue(triggered.fillPrice > 0.0)
+    }
+
+    @Test
     fun `价格与金额格式化`() {
         assertEquals("18.60", formatPrice(18.6))
         assertEquals("118.200", StockAsset.CB_SPRING.priceText(118.2))
@@ -2083,6 +2242,9 @@ class StockModelsTest {
         placedAt: Long = TEST_NOW,
         validUntil: Long = dayAt(0, 15, 0),
         frozenCoins: Int = 0,
+        triggerPrice: Double = 0.0,
+        triggerAbove: Boolean = false,
+        triggeredAt: Long = 0L,
     ): StockOrder = StockOrder(
         id = placedAt,
         assetId = asset.id,
@@ -2092,6 +2254,9 @@ class StockModelsTest {
         placedAt = placedAt,
         validUntil = validUntil,
         frozenCoins = frozenCoins,
+        triggerPrice = triggerPrice,
+        triggerAbove = triggerAbove,
+        triggeredAt = triggeredAt,
     )
 
     private companion object {
