@@ -65,6 +65,8 @@ internal fun encodeFarmState(state: FarmState): String {
         put("coins", state.coins)
         put("harvests", state.harvests)
         put("gridSize", state.gridSize)
+        put("lastEventAt", state.lastEventAt)
+        put("harvestBonusExpiresAt", state.harvestBonusExpiresAt)
         put("plots", plots)
     }.toString()
 }
@@ -97,6 +99,9 @@ internal fun decodeFarmState(raw: String?): FarmState {
             coins = json.optInt("coins", FarmState.STARTING_COINS).coerceAtLeast(0),
             harvests = json.optInt("harvests", 0).coerceAtLeast(0),
             gridSize = gridSize,
+            lastEventAt = json.optLong("lastEventAt", 0L).coerceAtLeast(0L),
+            harvestBonusExpiresAt =
+                json.optLong("harvestBonusExpiresAt", 0L).coerceAtLeast(0L),
             plots = plots,
         )
     }.getOrDefault(FarmState())

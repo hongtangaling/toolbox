@@ -2,6 +2,7 @@ package com.al.jmsearcher.tools.entertainment.farm
 
 import androidx.annotation.DrawableRes
 import com.al.jmsearcher.R
+import kotlin.random.Random
 
 /**
  * 作物种类。
@@ -150,6 +151,40 @@ internal enum class CropType(
     }
 }
 
+/**
+ * 随机农场事件。
+ *
+ * 事件不是后台定时器：只在页面里按存档的 [FarmState.lastEventAt] 判断冷却是否结束，
+ * 玩家点开时才结算，关掉应用期间不会有任何进程在跑。
+ */
+internal enum class FarmEventType(
+    val id: String,
+    val title: String,
+    val description: String,
+) {
+    RAIN(
+        id = "rain",
+        title = "及时雨",
+        description = "所有生长中的作物，等待时间缩短 25%",
+    ),
+    HARVEST_BOON(
+        id = "harvest_boon",
+        title = "丰收祭",
+        description = "接下来 2 小时内收获，金币 +50%",
+    ),
+    MERCHANT(
+        id = "merchant",
+        title = "旅行商人",
+        description = "路过农场，留下 ${FarmState.MERCHANT_BONUS} 金币",
+    ),
+}
+
+/** 一次事件抽取的结果：事件本身，以及已经应用效果后的农场状态。 */
+internal data class FarmEventResult(
+    val type: FarmEventType,
+    val state: FarmState,
+)
+
 /** 一块地：空地时 [crop] 为 null；[watered] 表示这块作物已经浇过水。 */
 internal data class FarmPlot(
     val crop: CropType? = null,
@@ -171,6 +206,10 @@ internal data class FarmState(
     val harvests: Int = 0,
     val gridSize: Int = MIN_GRID_SIZE,
     val plots: List<FarmPlot> = List(gridSize * gridSize) { FarmPlot() },
+    /** 上一次触发随机事件的时间；0 表示还没有触发过，可以立刻抽一次。 */
+    val lastEventAt: Long = 0L,
+    /** 丰收祭增益的结束时间；0 或早于当前时间表示没有增益。 */
+    val harvestBonusExpiresAt: Long = 0L,
 ) {
 
     val isFullyExpanded: Boolean get() = gridSize >= MAX_GRID_SIZE
@@ -209,7 +248,11 @@ internal data class FarmState(
         if (!plot.isMature(now)) return this
         val updated = plots.toMutableList()
         updated[index] = FarmPlot()
-        return copy(coins = coins + crop.sellPrice, harvests = harvests + 1, plots = updated)
+        return copy(
+            coins = coins + harvestPrice(crop, now),
+            harvests = harvests + 1,
+            plots = updated,
+        )
     }
 
     /**
@@ -279,6 +322,78 @@ internal data class FarmState(
             this
         }
 
+    /** 下一次事件可以触发的时间；首次进入时为 0，表示马上就能抽。 */
+    val nextEventAt: Long
+        get() = if (lastEventAt <= 0L) 0L else lastEventAt + EVENT_INTERVAL_MILLIS
+
+    /** 冷却结束、可以抽一次随机事件。 */
+    fun canTriggerEvent(now: Long): Boolean =
+        lastEventAt <= 0L || now >= lastEventAt + EVENT_INTERVAL_MILLIS
+
+    /** 丰收祭是否仍在生效。 */
+    fun harvestBonusActive(now: Long): Boolean = now < harvestBonusExpiresAt
+
+    /** 这块作物现在收获能卖多少钱，丰收祭期间多加五成。 */
+    fun harvestPrice(crop: CropType, now: Long): Int =
+        if (harvestBonusActive(now)) {
+            (crop.sellPrice * (1f + HARVEST_BONUS_RATIO)).toInt()
+        } else {
+            crop.sellPrice
+        }
+
+    /**
+     * 抽一次随机事件并立即结算。
+     *
+     * 冷却未结束时返回 null；刚开垦、地里什么都没有时不会抽到及时雨，
+     * 保证每个事件都能看到效果。
+     */
+    fun rollEvent(now: Long, random: Random = Random.Default): FarmEventResult? {
+        if (!canTriggerEvent(now)) return null
+        val type = pickEventType(now, random)
+        return FarmEventResult(type = type, state = applyEvent(type, now))
+    }
+
+    /** 直接应用指定事件，方便测试和以后加「自选事件」之类的入口。 */
+    fun applyEvent(type: FarmEventType, now: Long): FarmState {
+        val applied = when (type) {
+            FarmEventType.RAIN -> shortenGrowingCrops(now)
+            FarmEventType.HARVEST_BOON -> copy(
+                harvestBonusExpiresAt =
+                    maxOf(now, harvestBonusExpiresAt) + HARVEST_BONUS_MILLIS,
+            )
+            FarmEventType.MERCHANT -> copy(coins = coins + MERCHANT_BONUS)
+        }
+        return applied.copy(lastEventAt = now)
+    }
+
+    /** 没有正在生长的作物时跳过及时雨，否则它等于空放。 */
+    private fun pickEventType(now: Long, random: Random): FarmEventType {
+        val hasGrowing = plots.any { it.crop != null && !it.isMature(now) }
+        val options = FarmEventType.entries.filter {
+            it != FarmEventType.RAIN || hasGrowing
+        }
+        return options[random.nextInt(options.size)]
+    }
+
+    /** 及时雨：把每块未成熟作物的剩余等待时间缩短四分之一。 */
+    private fun shortenGrowingCrops(now: Long): FarmState {
+        var changed = false
+        val updated = plots.map { plot ->
+            if (plot.crop == null || plot.isMature(now)) {
+                plot
+            } else {
+                val shorten = (plot.remainingMillis(now) * RAIN_SHORTEN_RATIO).toLong()
+                if (shorten <= 0L) {
+                    plot
+                } else {
+                    changed = true
+                    plot.copy(plantedAt = plot.plantedAt - shorten)
+                }
+            }
+        }
+        return if (changed) copy(plots = updated) else this
+    }
+
     fun reset(): FarmState = FarmState()
 
     companion object {
@@ -294,6 +409,21 @@ internal data class FarmState(
 
         const val STARTING_COINS = 50
         const val WATER_BONUS_RATIO = 0.2f
+
+        /** 两次随机事件之间的冷却：两小时，挂机回来基本总能遇到一次。 */
+        const val EVENT_INTERVAL_MILLIS = 7_200_000L
+
+        /** 丰收祭持续两小时。 */
+        const val HARVEST_BONUS_MILLIS = 7_200_000L
+
+        /** 丰收祭期间收获金币的上浮比例。 */
+        const val HARVEST_BONUS_RATIO = 0.5f
+
+        /** 及时雨缩短的剩余等待比例。 */
+        const val RAIN_SHORTEN_RATIO = 0.25f
+
+        /** 旅行商人送的金币。 */
+        const val MERCHANT_BONUS = 60
 
         private val EXPANSION_COSTS = mapOf(3 to 150, 4 to 600)
 
@@ -343,12 +473,17 @@ internal fun FarmPlot.frameIndex(now: Long): Int {
     }
 }
 
-/** 把剩余时间格式化成「N 秒 / N 分 / N 小时」。 */
+/** 把时长格式化成「N 秒 / N 分钟 / N 小时」或「N 小时 M 分」。 */
 internal fun formatGrowthTime(millis: Long): String {
-    val seconds = ((millis + 999L) / 1000L).coerceAtLeast(0L)
-    return when {
-        seconds < 60L -> "$seconds 秒"
-        seconds < 3600L -> "${(seconds + 59L) / 60L} 分钟"
-        else -> "${(seconds + 3599L) / 3600L} 小时"
+    val safe = millis.coerceAtLeast(0L)
+    if (safe < 60_000L) {
+        return "${(safe + 999L) / 1000L} 秒"
     }
+    val totalMinutes = (safe + 59_999L) / 60_000L
+    if (totalMinutes < 60L) {
+        return "$totalMinutes 分钟"
+    }
+    val hours = totalMinutes / 60L
+    val minutes = totalMinutes % 60L
+    return if (minutes == 0L) "$hours 小时" else "$hours 小时 $minutes 分"
 }

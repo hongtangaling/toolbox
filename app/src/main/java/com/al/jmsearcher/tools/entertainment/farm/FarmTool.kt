@@ -41,7 +41,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Grass
 import androidx.compose.material.icons.outlined.Info
@@ -132,12 +134,12 @@ object FarmTool : Tool {
     override val metadata = ToolMetadata(
         id = "farm",
         name = "迷你农场",
-        description = "播种、浇水、收获换金币，作物按真实时间生长，进度本地保存",
+        description = "播种、浇水、收获换金币，作物按真实时间生长，每两小时一次随机事件",
         category = ToolCategory.ENTERTAINMENT,
         icon = Icons.Outlined.Yard,
         keywords = listOf(
-            "farm", "farming", "garden", "crop", "plant", "harvest", "game",
-            "种田", "农场", "种植", "作物", "收获", "浇水", "金币", "休闲", "游戏",
+            "farm", "farming", "garden", "crop", "plant", "harvest", "event", "game",
+            "种田", "农场", "种植", "作物", "收获", "浇水", "金币", "事件", "休闲", "游戏",
         ),
     )
 
@@ -242,10 +244,12 @@ object FarmTool : Tool {
 
                     plot.isMature(now) -> {
                         val crop = plot.crop
+                        val gained = crop?.let { latest.harvestPrice(it, now) } ?: 0
+                        val bonus = if (latest.harvestBonusActive(now)) "，丰收祭加成" else ""
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         commit(
                             latest.harvest(index, now),
-                            "收获${crop?.displayName}，+${crop?.sellPrice} 金币",
+                            "收获${crop?.displayName}，+$gained 金币$bonus",
                         )
                     }
 
@@ -312,9 +316,14 @@ object FarmTool : Tool {
                         if (next != current) {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         }
+                        val gained = next.coins - current.coins
                         commit(
                             next,
-                            if (next == current) "还没有成熟的作物" else "已收获全部成熟作物",
+                            if (next == current) {
+                                "还没有成熟的作物"
+                            } else {
+                                "已收获全部成熟作物，+$gained 金币"
+                            },
                             if (next == current) ToastKind.INFO else ToastKind.SUCCESS,
                         )
                     },
@@ -345,6 +354,29 @@ object FarmTool : Tool {
                             },
                             kind,
                         )
+                    },
+                    onTriggerEvent = {
+                        // 读最新的 state，避免极快的连点重复结算同一次事件。
+                        val latest = state
+                        val result = latest?.rollEvent(now)
+                        if (latest == null || result == null) {
+                            showToast("下一次事件还没到", ToastKind.INFO)
+                        } else {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val detail = when (result.type) {
+                                FarmEventType.RAIN -> {
+                                    val count = latest.plots.count {
+                                        it.crop != null && !it.isMature(now)
+                                    }
+                                    "及时雨降临，$count 块作物的等待时间缩短 25%"
+                                }
+                                FarmEventType.HARVEST_BOON ->
+                                    "丰收祭开始，2 小时内收获金币 +50%"
+                                FarmEventType.MERCHANT ->
+                                    "旅行商人路过，留下 ${FarmState.MERCHANT_BONUS} 金币"
+                            }
+                            commit(result.state, detail, ToastKind.SUCCESS)
+                        }
                     },
                     onReset = { showResetDialog = true },
                 )
@@ -398,6 +430,7 @@ private fun FarmContent(
     onWaterAll: () -> Unit,
     onHarvestAll: () -> Unit,
     onExpand: () -> Unit,
+    onTriggerEvent: () -> Unit,
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -417,6 +450,7 @@ private fun FarmContent(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         StatusCard(state = state, onReset = onReset)
+        EventBanner(state = state, now = now, onTrigger = onTriggerEvent)
         SeedPicker(
             coins = state.coins,
             selectedCrop = selectedCrop,
@@ -435,7 +469,8 @@ private fun FarmContent(
         ExpansionPanel(state = state, onExpand = onExpand)
         Text(
             text = "作物按真实时间生长，离开页面后仍在继续。" +
-                "点击地块操作：空地播种，生长中浇水，成熟（金色边框）后收获。",
+                "点击地块操作：空地播种，生长中浇水，成熟（金色边框）后收获。" +
+                "每两小时可以抽一次农场事件，及时雨、丰收祭和旅行商人轮番出现。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -522,6 +557,115 @@ private fun StatBlock(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+/**
+ * 事件栏：冷却结束时邀请玩家抽一次随机事件，丰收祭生效时显示剩余时间。
+ *
+ * 这里只负责展示和触发，事件抽取与结算都在 [FarmState.rollEvent] 里完成。
+ */
+@Composable
+private fun EventBanner(state: FarmState, now: Long, onTrigger: () -> Unit) {
+    val bonusActive = state.harvestBonusActive(now)
+    val ready = state.canTriggerEvent(now)
+
+    val icon: ImageVector
+    val tint: Color
+    val title: String
+    val subtitle: String
+    when {
+        bonusActive -> {
+            icon = Icons.Outlined.EmojiEvents
+            tint = GOLD_COLOR
+            title = "丰收祭进行中"
+            subtitle = "收获金币 +50% · 还剩 " +
+                formatGrowthTime(state.harvestBonusExpiresAt - now)
+        }
+
+        ready -> {
+            icon = Icons.Outlined.CardGiftcard
+            tint = MaterialTheme.colorScheme.primary
+            title = "农场事件"
+            subtitle = "有一件新鲜事，点开看看"
+        }
+
+        else -> {
+            icon = Icons.Outlined.Schedule
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+            title = "下一次事件"
+            subtitle = "约 ${formatGrowthTime(state.nextEventAt - now)}后"
+        }
+    }
+
+    val shape = RoundedCornerShape(18.dp)
+    Surface(
+        shape = shape,
+        color = if (ready) {
+            tint.copy(alpha = 0.12f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            1.dp,
+            if (ready) tint.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (ready) {
+                    Modifier.clickable(
+                        onClickLabel = "查看农场事件",
+                        role = Role.Button,
+                        onClick = onTrigger,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(tint.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            if (ready) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "查看",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tint,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }

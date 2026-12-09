@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 class FarmModelsTest {
 
@@ -125,6 +126,7 @@ class FarmModelsTest {
             .plant(0, CropType.TOMATO, start)
             .plant(4, CropType.CORN, start + 5_000L)
             .water(0, start + 10_000L)
+            .applyEvent(FarmEventType.HARVEST_BOON, start + 20_000L)
         assertEquals(state, decodeFarmState(encodeFarmState(state)))
     }
 
@@ -244,6 +246,7 @@ class FarmModelsTest {
         assertEquals("0 秒", formatGrowthTime(0L))
         assertEquals("1 分钟", formatGrowthTime(60_000L))
         assertEquals("2 小时", formatGrowthTime(7_200_000L))
+        assertEquals("1 小时 30 分", formatGrowthTime(5_400_000L))
     }
 
     @Test
@@ -288,5 +291,95 @@ class FarmModelsTest {
         val expandedBroke = FarmState(coins = 150).expand()
         assertEquals(0, expandedBroke.coins)
         assertEquals(FarmState.MIN_SEED_COST, expandedBroke.starterGrantIfNeeded().coins)
+    }
+
+    @Test
+    fun `首次进入就能抽事件且冷却两小时`() {
+        val first = FarmState().rollEvent(start, Random(7))
+        assertTrue(first != null)
+        assertEquals(start, first!!.state.lastEventAt)
+
+        assertNull(first.state.rollEvent(start + FarmState.EVENT_INTERVAL_MILLIS - 1, Random(7)))
+
+        val second = first.state.rollEvent(
+            start + FarmState.EVENT_INTERVAL_MILLIS,
+            Random(7),
+        )
+        assertTrue(second != null)
+        assertEquals(
+            start + FarmState.EVENT_INTERVAL_MILLIS,
+            second!!.state.lastEventAt,
+        )
+    }
+
+    @Test
+    fun `地里没有生长中的作物时不会抽到及时雨`() {
+        val types = (0 until 20).map { index ->
+            FarmState()
+                .rollEvent(start + index * FarmState.EVENT_INTERVAL_MILLIS, Random(index))
+                ?.type
+        }
+        assertTrue(types.all { it != null })
+        assertTrue(types.none { it == FarmEventType.RAIN })
+    }
+
+    @Test
+    fun `及时雨缩短生长中作物四分之一的剩余时间`() {
+        val stateAt = start + 10_000L
+        val before = planted().plot(0).remainingMillis(stateAt)
+        val rained = planted().applyEvent(FarmEventType.RAIN, stateAt)
+        val after = rained.plot(0).remainingMillis(stateAt)
+        assertEquals(before * 0.75, after.toDouble(), 1.0)
+        assertEquals(stateAt, rained.lastEventAt)
+    }
+
+    @Test
+    fun `及时雨不会改动已成熟或空着的地块`() {
+        val mature = FarmState().plant(0, CropType.TURNIP, start)
+        val rained = mature.applyEvent(FarmEventType.RAIN, start + grow)
+        assertEquals(mature.plot(0).plantedAt, rained.plot(0).plantedAt)
+
+        val empty = FarmState(coins = 100)
+        assertEquals(
+            empty.plots,
+            empty.applyEvent(FarmEventType.RAIN, start).plots,
+        )
+    }
+
+    @Test
+    fun `丰收祭期间收获多五成且两小时后失效`() {
+        val boon = FarmState()
+            .plant(0, CropType.TURNIP, start)
+            .applyEvent(FarmEventType.HARVEST_BOON, start)
+        assertTrue(boon.harvestBonusActive(start + FarmState.HARVEST_BONUS_MILLIS - 1))
+        assertEquals((turnip.sellPrice * 1.5f).toInt(), boon.harvestPrice(turnip, start))
+
+        val boosted = boon.harvest(0, start + grow)
+        assertEquals(40 + (turnip.sellPrice * 1.5f).toInt(), boosted.coins)
+
+        val expired = boon.harvest(0, start + FarmState.HARVEST_BONUS_MILLIS)
+        assertFalse(expired.harvestBonusActive(start + FarmState.HARVEST_BONUS_MILLIS))
+        assertEquals(40 + turnip.sellPrice, expired.coins)
+    }
+
+    @Test
+    fun `旅行商人赠送金币并记录事件时间`() {
+        val state = FarmState().applyEvent(FarmEventType.MERCHANT, start)
+        assertEquals(50 + FarmState.MERCHANT_BONUS, state.coins)
+        assertEquals(start, state.lastEventAt)
+    }
+
+    @Test
+    fun `存档编码解码保留事件冷却与丰收祭`() {
+        val state = FarmState()
+            .plant(0, CropType.TURNIP, start)
+            .applyEvent(FarmEventType.HARVEST_BOON, start + 5_000L)
+        val restored = decodeFarmState(encodeFarmState(state))
+        assertEquals(state, restored)
+        assertTrue(restored.harvestBonusActive(start + 5_000L))
+        assertEquals(
+            start + 5_000L + FarmState.HARVEST_BONUS_MILLIS,
+            restored.harvestBonusExpiresAt,
+        )
     }
 }
