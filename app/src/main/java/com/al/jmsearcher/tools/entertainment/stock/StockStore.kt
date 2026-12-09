@@ -104,6 +104,7 @@ internal fun encodeStockState(state: StockState): String {
                 put("avgPrice", position.avgPrice)
                 put("marginCoins", position.marginCoins)
                 put("openedAt", position.openedAt)
+                if (position.dividendDay > 0L) put("dividendDay", position.dividendDay)
             },
         )
     }
@@ -218,6 +219,7 @@ internal fun decodeStockState(raw: String?): StockState {
                     avgPrice = avgPrice,
                     marginCoins = marginCoins,
                     openedAt = item.optLong("openedAt", 0L),
+                    dividendDay = item.optLong("dividendDay", 0L).coerceAtLeast(0L),
                 )
             }
         }

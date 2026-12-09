@@ -1325,11 +1325,14 @@ class StockModelsTest {
         )
         val first = StockState(holdings = mapOf(asset.id to holding)).settleDividends(time)
         assertTrue(first.changed)
-        assertEquals(
-            (asset.dividendPerShare * 100).roundToInt(),
-            first.cashDelta,
-        )
+        val gross = (asset.dividendPerShare * 100).roundToInt()
+        // 持股 30 天按 20% 扣红利税，到账为税后净额。
+        val tax = (gross * 0.20).roundToInt()
+        assertEquals(gross - tax, first.cashDelta)
         assertEquals(1, first.payments.size)
+        assertEquals(tax, first.payments.single().tax)
+        assertEquals(gross - tax, first.state.history.first().amount)
+        assertEquals(tax, first.state.history.first().tax)
         assertEquals("现金分红", first.state.history.first().note)
         assertEquals(exDay, first.state.holdings.getValue(asset.id).dividendDay)
 
@@ -1409,6 +1412,105 @@ class StockModelsTest {
         val settle = bought.state.settleDividends(time)
         assertFalse(settle.changed)
         assertEquals(0, settle.cashDelta)
+    }
+
+    @Test
+    fun `红利税按持股时间分档征收`() {
+        val exDay = asset.exDividendDay(2026)
+        val time = beijingNoon(exDay)
+        val gross = (asset.dividendPerShare * 100).roundToInt()
+        // 2025 年的除权日已经处理过，只考察 2026 年这一笔。
+        val processed = asset.exDividendDay(2025)
+
+        val cases = listOf(
+            exDay - 10 to (gross * 0.20).roundToInt(),
+            exDay - 200 to (gross * 0.10).roundToInt(),
+            exDay - 400 to 0,
+        )
+        cases.forEach { (openedDay, expectedTax) ->
+            val holding = StockHolding(
+                assetId = asset.id,
+                quantity = 100,
+                avgPrice = 18.0,
+                openedDay = openedDay,
+                dividendDay = processed,
+            )
+            val settled = StockState(holdings = mapOf(asset.id to holding))
+                .settleDividends(time)
+            assertTrue(settled.changed)
+            assertEquals("持股 ${exDay - openedDay} 天的税率不符", expectedTax, settled.payments.single().tax)
+            assertEquals(gross - expectedTax, settled.cashDelta)
+        }
+    }
+
+    @Test
+    fun `送转股按比例增加持仓并摊薄成本`() {
+        val split = StockAsset.STAR_CHIP
+        assertTrue("需要一个有送转的股票品种", split.bonusRatioPerYear > 0.0)
+        val exDay = split.exDividendDay(2026)
+        val time = beijingNoon(exDay)
+        val holding = StockHolding(
+            assetId = split.id,
+            quantity = 1_000,
+            avgPrice = 10.0,
+            openedDay = exDay - 200,
+            dividendDay = split.exDividendDay(2025),
+        )
+        val settled = StockState(holdings = mapOf(split.id to holding)).settleDividends(time)
+        assertTrue(settled.changed)
+        val restored = settled.state.holdings.getValue(split.id)
+        val expectedQuantity = (1_000 * (1.0 + split.bonusRatioPerYear)).roundToInt()
+        assertEquals(expectedQuantity, restored.quantity)
+        assertEquals(10.0 * 1_000 / expectedQuantity, restored.avgPrice, 1e-9)
+        assertEquals(expectedQuantity - 1_000, settled.payments.single().bonusShares)
+
+        // 价格曲线同步按送转因子折算；2025、2026 两年各送转一次。
+        val perYear = 1.0 + split.bonusRatioPerYear
+        assertEquals(1.0, split.splitFactorAt(split.exDividendDay(2025) - 1), 1e-9)
+        assertEquals(perYear, split.splitFactorAt(split.exDividendDay(2025)), 1e-9)
+        assertEquals(perYear * perYear, split.splitFactorAt(exDay), 1e-9)
+
+        // 除权日昨收与涨跌停区间都按送转因子折算。
+        val lastClose = split.priceAt(beijingClose(exDay - 1))
+        val adjusted = split.previousClosePrice(beijingMorning(exDay))
+        assertEquals(lastClose / (1.0 + split.bonusRatioPerYear), adjusted, split.tickSize * 2)
+        val open = split.priceAt(beijingMorning(exDay))
+        assertTrue(open <= adjusted * (1.0 + split.dailyLimit) + 0.01)
+        assertTrue(open >= adjusted * (1.0 - split.dailyLimit) - 0.01)
+    }
+
+    @Test
+    fun `融券负债在除权日同步送转并补付分红`() {
+        val split = StockAsset.STAR_CHIP
+        val exDay = split.exDividendDay(2026)
+        val time = beijingNoon(exDay)
+        val position = ShortPosition(
+            assetId = split.id,
+            quantity = 1_000,
+            avgPrice = 10.0,
+            marginCoins = 3_000,
+            openedAt = beijingNoon(exDay - 200),
+            dividendDay = split.exDividendDay(2025),
+        )
+        val settled = StockState(shorts = mapOf(split.id to position)).settleDividends(time)
+        assertTrue(settled.changed)
+
+        val expectedQuantity = (1_000 * (1.0 + split.bonusRatioPerYear)).roundToInt()
+        val restored = settled.state.shorts.getValue(split.id)
+        assertEquals(expectedQuantity, restored.quantity)
+        assertEquals(10.0 * 1_000 / expectedQuantity, restored.avgPrice, 1e-9)
+        assertEquals(exDay, restored.dividendDay)
+
+        val owed = (split.dividendPerShareFor(2026) * 1_000).roundToInt()
+        val adjustment = settled.shortAdjustments.single()
+        assertEquals(owed, adjustment.owedCoins)
+        assertEquals(expectedQuantity - 1_000, adjustment.bonusShares)
+        assertEquals(-owed, settled.cashDelta)
+
+        // 同一除权日不会重复扣款。
+        val again = settled.state.settleDividends(time)
+        assertFalse(again.changed)
+        assertEquals(0, again.cashDelta)
     }
 
     @Test

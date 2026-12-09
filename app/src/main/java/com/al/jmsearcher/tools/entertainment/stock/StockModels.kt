@@ -1058,7 +1058,7 @@ internal enum class StockAsset(
         else -> {
             val state = marketState(now)
             val base = rawPriceAt(state.prevCloseTime)
-            clampedPrice(state.effectiveTime, base)
+            clampedPrice(state.effectiveTime, base, state.prevCloseTime)
         }
     }
 
@@ -1207,7 +1207,13 @@ internal enum class StockAsset(
         }
 
         AssetCategory.REPO -> roundToTick(basePrice)
-        else -> roundToTick(rawPriceAt(exchange.statusAt(now).prevCloseTime))
+        else -> {
+            // 除权日按送转因子折算昨收，涨跌幅与涨跌停基准才不会失真。
+            val state = exchange.statusAt(now)
+            val factor = splitFactorAt(beijingDayIndex(now)) /
+                splitFactorAt(beijingDayIndex(state.prevCloseTime))
+            roundToTick(rawPriceAt(state.prevCloseTime) / factor)
+        }
     }
 
     /** 当前价相对上一交易日收盘价的涨跌幅（百分比）。 */
@@ -1224,7 +1230,7 @@ internal enum class StockAsset(
         val sample: (Long) -> Double = when (category) {
             AssetCategory.OPTION -> { time -> optionPriceAtTime(time) }
             AssetCategory.REPO -> { _ -> roundToTick(basePrice) }
-            else -> { time -> clampedPrice(time, base) }
+            else -> { time -> clampedPrice(time, base, state.prevCloseTime) }
         }
         val end = maxOf(state.dayStart, minOf(now, state.dayEnd))
         val samples = ArrayList<Double>(26)
@@ -1251,7 +1257,7 @@ internal enum class StockAsset(
             val sample: (Long) -> Double = when (category) {
                 AssetCategory.OPTION -> { time -> optionPriceAtTime(time) }
                 AssetCategory.REPO -> { _ -> roundToTick(basePrice) }
-                else -> { time -> clampedPrice(time, base) }
+                else -> { time -> clampedPrice(time, base, day.previousClose) }
             }
             val sampleEnd = if (now < day.end) maxOf(day.start, now) else day.end
             val open = sample(day.start)
@@ -1395,6 +1401,54 @@ internal enum class StockAsset(
         }
 
     /**
+     * 每年随除权日进行的送转比例，例如 0.2 表示每 10 股送转 2 股。
+     *
+     * 只有股票会送转，由品种 id 稳定决定：约三分之一不送转、三分之一每 10
+     * 股送 1 股、三分之一每 10 股送 2 股。送转会同时折算价格曲线与持仓成本。
+     */
+    val bonusRatioPerYear: Double
+        get() = if (category != AssetCategory.STOCK || !paysDividend) {
+            0.0
+        } else {
+            when (Math.floorMod(id.hashCode(), 3)) {
+                0 -> 0.0
+                1 -> 0.1
+                else -> 0.2
+            }
+        }
+
+    /** 截至 [dayIndex] 的累计送转因子；没有送转时恒为 1。 */
+    fun splitFactorAt(dayIndex: Long): Double {
+        if (bonusRatioPerYear <= 0.0) return 1.0
+        val start = beijingDayIndexAt(DIVIDEND_START_YEAR, 0, 1)
+        if (dayIndex < start) return 1.0
+        var factor = 1.0
+        for (year in DIVIDEND_START_YEAR..beijingYearOf(dayIndex)) {
+            if (exDividendDay(year) <= dayIndex) factor *= 1.0 + bonusRatioPerYear
+        }
+        return factor
+    }
+
+    /** 第 [year] 年除权日之前已经完成的累计送转因子。 */
+    fun splitFactorBeforeExDay(year: Int): Double {
+        if (bonusRatioPerYear <= 0.0) return 1.0
+        var factor = 1.0
+        for (past in DIVIDEND_START_YEAR until year) {
+            factor *= 1.0 + bonusRatioPerYear
+        }
+        return factor
+    }
+
+    /**
+     * 第 [year] 年除权日每 1 个当前交易单位派发的现金。
+     *
+     * 送转会让单位数变多、单价变低，因此历年分红需要按除权前的累计送转
+     * 因子折算成当前口径；没有送转时与原 [dividendPerShare] 相同。
+     */
+    fun dividendPerShareFor(year: Int): Double =
+        dividendPerShare / splitFactorBeforeExDay(year)
+
+    /**
      * 从 [DIVIDEND_START_YEAR] 起累计每单位分红。
      *
      * 价格曲线会直接扣掉这部分，除权日当天出现和真实市场一样的向下缺口；
@@ -1485,18 +1539,24 @@ internal enum class StockAsset(
         val slow = smoothNoise(seed + 1_933, minutes / 420.0)
         val drift = sin(minutes / 2_880.0 + (seed % 17)) * 0.12
         val wave = fast * 0.35 + mid * 0.5 + slow * 0.9 + drift
-        // 除权除息：把历年累计分红从价格里扣掉，除权日出现向下缺口。
-        return (basePrice * (1.0 + wave * volatility) - cumulativeDividend(time))
+        // 除权除息：先扣掉历年累计分红，再按累计送转因子折算单价，
+        // 除权日因此同时出现分红与送转造成的向下缺口。
+        val beforeSplit = (basePrice * (1.0 + wave * volatility) - cumulativeDividend(time))
             .coerceAtLeast(basePrice * 0.15)
+        return (beforeSplit / splitFactorAt(beijingDayIndex(time)))
             .coerceAtLeast(tickSize)
     }
 
-    private fun clampedPrice(time: Long, base: Double): Double {
+    private fun clampedPrice(time: Long, base: Double, prevCloseTime: Long): Double {
         val raw = rawPriceAt(time)
+        // 除权日把昨收按送转因子折算成除权参考价，再套涨跌停区间。
+        val factor = splitFactorAt(beijingDayIndex(time)) /
+            splitFactorAt(beijingDayIndex(prevCloseTime))
+        val reference = base / factor
         val bounded = if (dailyLimit > 0.0) {
             raw.coerceIn(
-                base * (1.0 - dailyLimit),
-                base * (1.0 + dailyLimit),
+                reference * (1.0 - dailyLimit),
+                reference * (1.0 + dailyLimit),
             )
         } else {
             raw
@@ -1771,6 +1831,8 @@ internal data class ShortPosition(
     val avgPrice: Double,
     val marginCoins: Int,
     val openedAt: Long,
+    /** 已经处理过的最近除权日；0 表示还没处理过。 */
+    val dividendDay: Long = 0L,
 ) {
     /** 按现价计算的浮动盈亏，最多亏掉已冻结的保证金。 */
     fun pnl(asset: StockAsset, price: Double): Int {
@@ -1794,22 +1856,45 @@ internal data class OptionExpiry(
     val proceeds: Int,
 )
 
-/** 一笔现金分红：每单位派息、数量与到账金币。 */
+/**
+ * 一笔分红送转：每单位派息、送转股数与到账金币。
+ *
+ * [coins] 是扣除红利税后的净到账，[tax] 是被代扣的红利税，
+ * [bonusShares] 是送转增加的交易单位数（没有送转时为 0）。
+ */
 internal data class DividendPayment(
     val assetId: String,
     val quantity: Int,
     val perShare: Double,
     val coins: Int,
     val exDay: Long,
+    val tax: Int = 0,
+    val bonusShares: Int = 0,
 )
 
-/** 分红结算结果；[cashDelta] 为本次到账金币。 */
+/**
+ * 一笔融券在除权日的调整：应付现金分红与送转后的券数变化。
+ *
+ * 融券卖出后，标的送转会让负债券数同步增加、成本价摊薄；现金分红则由
+ * 融券方补偿给券方，从可用资金中扣除。
+ */
+internal data class ShortDividendAdjustment(
+    val assetId: String,
+    val quantity: Int,
+    val owedCoins: Int,
+    val bonusShares: Int,
+    val exDay: Long,
+)
+
+/** 分红结算结果；[cashDelta] 为本次到账金币（融券应付分红为负）。 */
 internal data class DividendSettlement(
     val state: StockState,
     val cashDelta: Int,
     val payments: List<DividendPayment>,
+    val shortAdjustments: List<ShortDividendAdjustment> = emptyList(),
 ) {
-    val changed: Boolean get() = payments.isNotEmpty()
+    val changed: Boolean
+        get() = payments.isNotEmpty() || shortAdjustments.isNotEmpty()
 }
 
 /** 期权到期结算结果。 */
@@ -2069,7 +2154,9 @@ internal data class StockState(
      * 分红不改动 [realizedCoins]，它属于持仓收益之外的现金流入。
      */
     fun settleDividends(now: Long): DividendSettlement {
-        if (holdings.isEmpty()) return DividendSettlement(this, 0, emptyList())
+        if (holdings.isEmpty() && shorts.isEmpty()) {
+            return DividendSettlement(this, 0, emptyList())
+        }
         val today = beijingDayIndex(now)
         var state = this
         var cash = 0
@@ -2082,7 +2169,7 @@ internal data class StockState(
                 updated[assetId] = holding
                 return@forEach
             }
-            // 补算所有尚未处理的除权日，离开应用很久也不会漏掉分红。
+            // 补算所有尚未处理的除权日，离开应用很久也不会漏掉分红送转。
             val due = ArrayList<Long>(1)
             for (year in DIVIDEND_START_YEAR..beijingYearOf(today)) {
                 val day = asset.exDividendDay(year)
@@ -2092,49 +2179,135 @@ internal data class StockState(
                 updated[assetId] = holding
                 return@forEach
             }
+            var quantity = holding.quantity
+            var avgPrice = holding.avgPrice
             var coins = 0
+            var taxTotal = 0
+            var bonusTotal = 0
             due.forEach { exDay ->
-                // 除权日前建仓才有资格；除权日当天及之后买入不参与这次分红。
-                if (holding.openedDay >= exDay || asset.dividendPerShare <= 0.0) {
-                    return@forEach
+                // 除权日前建仓才有资格；除权日当天及之后买入不参与这次分红送转。
+                if (holding.openedDay >= exDay) return@forEach
+                val year = beijingYearOf(exDay)
+                val perShare = asset.dividendPerShareFor(year)
+                if (perShare > 0.0) {
+                    val gross = (perShare * asset.contractSize * quantity)
+                        .roundToInt()
+                        .coerceAtLeast(1)
+                    // 红利税按持股时间差别化征收：1 个月内 20%、1 年内 10%、超过 1 年免征。
+                    val tax = dividendTax(gross, exDay - holding.openedDay)
+                    val net = gross - tax
+                    coins += net
+                    taxTotal += tax
+                    val record = StockTrade(
+                        timeMillis = exDay * DAY_MILLIS - BEIJING_OFFSET_MILLIS +
+                            12 * 3_600_000L,
+                        assetId = asset.id,
+                        isBuy = false,
+                        quantity = quantity,
+                        price = perShare.coerceAtLeast(asset.tickSize),
+                        amount = net,
+                        fee = 0,
+                        tax = tax,
+                        note = "现金分红",
+                    )
+                    state = state.copy(
+                        history = (listOf(record) + state.history).take(MAX_TRADE_HISTORY),
+                    )
                 }
-                val paid = (asset.dividendPerShare * asset.contractSize * holding.quantity)
-                    .roundToInt()
-                    .coerceAtLeast(1)
-                coins += paid
-                val record = StockTrade(
-                    timeMillis = exDay * DAY_MILLIS - BEIJING_OFFSET_MILLIS +
-                        12 * 3_600_000L,
-                    assetId = asset.id,
-                    isBuy = false,
-                    quantity = holding.quantity,
-                    price = asset.dividendPerShare.coerceAtLeast(asset.tickSize),
-                    amount = paid,
-                    fee = 0,
-                    tax = 0,
-                    note = "现金分红",
-                )
-                state = state.copy(
-                    history = (listOf(record) + state.history).take(MAX_TRADE_HISTORY),
-                )
+                // 送转股：数量按比例增加，成本价同比例摊薄。
+                val ratio = asset.bonusRatioPerYear
+                if (ratio > 0.0) {
+                    val next = (quantity * (1.0 + ratio))
+                        .roundToInt()
+                        .coerceAtLeast(quantity)
+                    bonusTotal += next - quantity
+                    avgPrice = avgPrice * quantity / next
+                    quantity = next
+                }
             }
-            updated[assetId] = holding.copy(dividendDay = due.last())
+            updated[assetId] = holding.copy(
+                quantity = quantity,
+                avgPrice = avgPrice,
+                dividendDay = due.last(),
+            )
             holdingsChanged = true
-            if (coins <= 0) return@forEach
+            if (coins <= 0 && bonusTotal <= 0) return@forEach
             cash += coins
             payments += DividendPayment(
                 assetId = asset.id,
                 quantity = holding.quantity,
-                perShare = asset.dividendPerShare,
+                perShare = asset.dividendPerShareFor(beijingYearOf(due.last())),
                 coins = coins,
+                exDay = due.last(),
+                tax = taxTotal,
+                bonusShares = bonusTotal,
+            )
+        }
+        // 融券负债同样要承受除权：券数按送转比例增加，现金分红由融券方补付。
+        var changed = holdingsChanged
+        var shortOwed = 0
+        val shortAdjustments = ArrayList<ShortDividendAdjustment>()
+        val updatedShorts = LinkedHashMap<String, ShortPosition>(shorts.size)
+        shorts.forEach { (assetId, position) ->
+            val asset = StockAsset.fromId(assetId)
+            if (asset == null || !asset.paysDividend) {
+                updatedShorts[assetId] = position
+                return@forEach
+            }
+            val openedDay = beijingDayIndex(position.openedAt)
+            val due = ArrayList<Long>(1)
+            for (year in DIVIDEND_START_YEAR..beijingYearOf(today)) {
+                val day = asset.exDividendDay(year)
+                if (day > position.dividendDay && day <= today) due += day
+            }
+            if (due.isEmpty()) {
+                updatedShorts[assetId] = position
+                return@forEach
+            }
+            var quantity = position.quantity
+            var avgPrice = position.avgPrice
+            var owed = 0
+            var bonusTotal = 0
+            due.forEach { exDay ->
+                if (openedDay >= exDay) return@forEach
+                val perShare = asset.dividendPerShareFor(beijingYearOf(exDay))
+                if (perShare > 0.0) {
+                    owed += (perShare * asset.contractSize * quantity)
+                        .roundToInt()
+                        .coerceAtLeast(1)
+                }
+                val ratio = asset.bonusRatioPerYear
+                if (ratio > 0.0) {
+                    val next = (quantity * (1.0 + ratio))
+                        .roundToInt()
+                        .coerceAtLeast(quantity)
+                    bonusTotal += next - quantity
+                    avgPrice = avgPrice * quantity / next
+                    quantity = next
+                }
+            }
+            updatedShorts[assetId] = position.copy(
+                quantity = quantity,
+                avgPrice = avgPrice,
+                dividendDay = due.last(),
+            )
+            changed = true
+            if (owed <= 0 && bonusTotal <= 0) return@forEach
+            shortOwed += owed
+            shortAdjustments += ShortDividendAdjustment(
+                assetId = asset.id,
+                quantity = position.quantity,
+                owedCoins = owed,
+                bonusShares = bonusTotal,
                 exDay = due.last(),
             )
         }
-        if (!holdingsChanged) return DividendSettlement(this, 0, emptyList())
+        if (!changed) return DividendSettlement(this, 0, emptyList())
         return DividendSettlement(
-            state = state.copy(holdings = updated),
-            cashDelta = cash,
+            state = state.copy(holdings = updated, shorts = updatedShorts),
+            cashDelta = cash - shortOwed,
             payments = payments,
+            shortAdjustments = shortAdjustments,
         )
     }
 
@@ -2219,6 +2392,8 @@ internal data class StockState(
             avgPrice = avgPrice,
             marginCoins = (old?.marginCoins ?: 0) + margin,
             openedAt = old?.openedAt ?: timeMillis,
+            // 加空同样不能清零已处理的除权日，否则会重复扣应付分红。
+            dividendDay = old?.dividendDay ?: 0L,
         )
         val record = StockTrade(
             timeMillis = timeMillis,
@@ -2552,6 +2727,20 @@ internal const val MIN_TRADE_FEE = 1
 
 /** A 股卖出印花税：0.05%。 */
 internal const val STAMP_DUTY_RATE = 0.0005
+
+/** 持股不足 1 个月的红利税率。 */
+private const val DIVIDEND_TAX_SHORT = 0.20
+
+/** 持股 1 个月至 1 年的红利税率。 */
+private const val DIVIDEND_TAX_MID = 0.10
+
+/** 按持股天数计算红利税：1 个月内 20%、1 年内 10%、超过 1 年免征。 */
+private fun dividendTax(gross: Int, holdingDays: Long): Int = when {
+    gross <= 0 -> 0
+    holdingDays <= 30 -> (gross * DIVIDEND_TAX_SHORT).roundToInt()
+    holdingDays <= 365 -> (gross * DIVIDEND_TAX_MID).roundToInt()
+    else -> 0
+}.coerceIn(0, gross)
 
 /** 融资年化利息约 18.25%，折算成每日 0.05%。 */
 internal const val MARGIN_DAILY_RATE = 0.0005

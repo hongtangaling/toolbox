@@ -266,12 +266,33 @@ object StockTool : Tool {
             if (dividends.changed) {
                 state = dividends.state
                 cashDelta += dividends.cashDelta
-                val parts = dividends.payments.map { item ->
-                    val asset = StockAsset.fromId(item.assetId)
-                    val name = asset?.displayName ?: item.assetId
-                    "$name ${item.quantity}${asset?.unit ?: "份"} 分红 ${item.coins} 金币"
+                if (dividends.payments.isNotEmpty()) {
+                    val parts = dividends.payments.map { item ->
+                        val asset = StockAsset.fromId(item.assetId)
+                        val name = asset?.displayName ?: item.assetId
+                        val unit = asset?.unit ?: "份"
+                        buildString {
+                            append("$name ${item.quantity}$unit 分红 ${item.coins} 金币")
+                            if (item.tax > 0) append("（已扣红利税 ${item.tax}）")
+                            if (item.bonusShares > 0) append("，送转 ${item.bonusShares}$unit")
+                        }
+                    }
+                    messages += "分红送转：" + parts.joinToString("；")
                 }
-                messages += "现金分红：" + parts.joinToString("；")
+                if (dividends.shortAdjustments.isNotEmpty()) {
+                    val parts = dividends.shortAdjustments.map { item ->
+                        val asset = StockAsset.fromId(item.assetId)
+                        val name = asset?.displayName ?: item.assetId
+                        val unit = asset?.unit ?: "份"
+                        buildString {
+                            append("$name 应付分红 ${item.owedCoins} 金币")
+                            if (item.bonusShares > 0) {
+                                append("，负债券数增加 ${item.bonusShares}$unit")
+                            }
+                        }
+                    }
+                    messages += "融券除权：" + parts.joinToString("；")
+                }
             }
             val available = (coins ?: 0) + cashDelta
             val forced = state.forceLiquidate(available, time)
@@ -775,10 +796,12 @@ object StockTool : Tool {
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
-                            "分红除权：股票、股票 ETF 与 REITs 每年 5–7 月派一次现金分红，" +
-                                "按品种年化股息率推算每股金额；除权日价格会向下扣除分红，" +
-                                "形成除权缺口。除权日前已经持有的份额能拿到现金，除权日" +
-                                "当天或之后买入不参与；分红直接计入可用资金，不收费。",
+                            "分红送转与红利税：股票、股票 ETF 与 REITs 每年 5–7 月除权一次，" +
+                                "按品种年化股息率派发现金；部分股票同日每 10 股送转 1–2 股，" +
+                                "持仓数量增加、成本价与股价同比摊薄。除权日前已经持有的份额" +
+                                "才能参与，除权日当天或之后买入不参与。现金分红按持股时间" +
+                                "扣红利税：1 个月内 20%、1 年内 10%、超过 1 年免征，净额才" +
+                                "计入可用资金。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -1492,6 +1515,12 @@ private fun AssetDetailCard(
                             "%.1f%%",
                             asset.dividendYield * 100,
                         ),
+                        color = GOLD_COLOR,
+                    )
+                }
+                if (asset.bonusRatioPerYear > 0.0) {
+                    Tag(
+                        text = "10送${(asset.bonusRatioPerYear * 10).toInt()}",
                         color = GOLD_COLOR,
                     )
                 }
@@ -2852,7 +2881,7 @@ private fun TradeHistorySection(history: List<StockTrade>, now: Long) {
                             val totalFee = trade.fee + trade.tax
                             Text(
                                 text = when {
-                                    isDividend -> "免税到账"
+                                    isDividend -> if (trade.tax > 0) "红利税 ${trade.tax}" else "免税到账"
                                     trade.isBuy -> "佣金 ${trade.fee}"
                                     else -> "费用 $totalFee"
                                 },
