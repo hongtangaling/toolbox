@@ -238,6 +238,35 @@ internal enum class StockMarket(
     }
 
     /**
+     * 当前或下一个交易日。
+     *
+     * 今天还有交易时段没结束（含午休）时返回今天，已收盘、周末或节假日
+     * 则返回下一交易日。每日涨跌竞猜用它确定结算时间。
+     */
+    fun currentOrNextTradingDay(now: Long): TradingDay? {
+        val all = sessionsAround(now, backDays = 2, forwardDays = 14)
+        val grouped = all.groupBy { beijingDayIndex(it.start) }.toSortedMap()
+        val today = beijingDayIndex(now)
+        val todaySessions = grouped[today]
+        val target = if (todaySessions != null && todaySessions.last().end > now) {
+            today
+        } else {
+            grouped.keys.firstOrNull { it > today } ?: return null
+        }
+        val sessions = grouped[target].orEmpty()
+        if (sessions.isEmpty()) return null
+        val previousClose = grouped.keys.lastOrNull { it < target }
+            ?.let { day -> grouped[day]?.last()?.end }
+            ?: (sessions.first().start - DAY_MILLIS)
+        return TradingDay(
+            dayIndex = target,
+            start = sessions.first().start,
+            end = sessions.last().end,
+            previousClose = previousClose,
+        )
+    }
+
+    /**
      * 挂在 [time] 的限价委托最晚有效到什么时候。
      *
      * 开市期间挂单当日收盘失效；午休、盘后或周末挂单顺延到下一交易日的
@@ -2446,6 +2475,37 @@ internal data class AccountReset(
  * 现金不在这里：可用资金直接就是农场金币，买卖时由界面同步修改农场存档，
  * 这样“钱来自农场”是字面意义上的同一笔钱。
  */
+/**
+ * 一笔「模拟综合指数涨跌」竞猜。
+ *
+ * [closeTime] 是结算交易日的收盘时刻，下注时立即扣除 [stake]，结算时
+ * 猜中返还两倍、平局退还本金、猜错本金不退。
+ */
+internal data class IndexBet(
+    val dayIndex: Long,
+    val closeTime: Long,
+    val directionUp: Boolean,
+    val stake: Int,
+)
+
+/** 一笔已经结算的竞猜，界面用来展示最近一次结果。 */
+internal data class IndexBetResult(
+    val dayIndex: Long,
+    val directionUp: Boolean,
+    val stake: Int,
+    val changePercent: Double,
+    val won: Boolean,
+    val flat: Boolean,
+    val payout: Int,
+)
+
+/** 竞猜结算结果：[result] 为 null 表示还没有到结算时间。 */
+internal data class BetSettlement(
+    val state: StockState,
+    val result: IndexBetResult?,
+    val cashDelta: Int,
+)
+
 internal data class StockState(
     val holdings: Map<String, StockHolding> = emptyMap(),
     val trades: Int = 0,
@@ -2481,6 +2541,14 @@ internal data class StockState(
     val cbCheckDay: Long = 0L,
     /** 每种转债最近一次发公告的交易日，用于避免回售窗口刚结束就重复公告。 */
     val cbCooldown: Map<String, Long> = emptyMap(),
+    /** 尚未结算的指数涨跌竞猜；同一时间只有一笔。 */
+    val activeBet: IndexBet? = null,
+    /** 最近一次竞猜的结算结果。 */
+    val lastBetResult: IndexBetResult? = null,
+    /** 猜中的次数。 */
+    val betWins: Int = 0,
+    /** 猜错的次数；平局不计入胜负。 */
+    val betLosses: Int = 0,
 ) {
     fun holding(asset: StockAsset): StockHolding? = holdings[asset.id]
 
@@ -3859,6 +3927,7 @@ internal data class StockState(
      */
     fun totalAssets(coins: Int, now: Long): Int =
         (coins.coerceAtLeast(0) + orders.sumOf { it.frozenCoins } +
+            (activeBet?.stake ?: 0) +
             marketValue(now) + shortValue(now) - marginDebt).coerceAtLeast(0)
 
     /** 记录（或刷新）某个交易日的权益快照，同日只保留一条。 */
@@ -3872,6 +3941,65 @@ internal data class StockState(
         val closed = winTrades + lossTrades
         if (closed <= 0) return null
         return winTrades.toDouble() / closed
+    }
+
+    /**
+     * 下注一笔指数涨跌竞猜。
+     *
+     * 由调用方先校验金币并扣除 [stake]；同一时间只允许一笔等待结算的竞猜。
+     * 金币不足、重复下注或金额非法时原样返回。
+     */
+    fun placeIndexBet(bet: IndexBet, coins: Int): StockState {
+        if (activeBet != null) return this
+        if (bet.stake <= 0 || bet.stake > coins) return this
+        if (bet.closeTime <= 0L) return this
+        return copy(activeBet = bet)
+    }
+
+    /**
+     * 到点后结算当前的指数涨跌竞猜。
+     *
+     * 涨跌幅取结算时刻「模拟综合指数」的等权平均涨跌幅；涨跌绝对值小于
+     * [BET_FLAT_THRESHOLD_PERCENT] 视为平局并退还本金。猜中返还两倍本金，
+     * 猜错本金不退。
+     */
+    fun settleIndexBet(now: Long): BetSettlement {
+        val bet = activeBet ?: return BetSettlement(this, null, 0)
+        if (now < bet.closeTime) return BetSettlement(this, null, 0)
+        val change = simulatedIndexChangePercent(bet.closeTime)
+        val flat = abs(change) < BET_FLAT_THRESHOLD_PERCENT
+        val won = !flat && (if (bet.directionUp) change > 0.0 else change < 0.0)
+        val payout = when {
+            flat -> bet.stake
+            won -> bet.stake * 2
+            else -> 0
+        }
+        val result = IndexBetResult(
+            dayIndex = bet.dayIndex,
+            directionUp = bet.directionUp,
+            stake = bet.stake,
+            changePercent = change,
+            won = won,
+            flat = flat,
+            payout = payout,
+        )
+        return BetSettlement(
+            state = copy(
+                activeBet = null,
+                lastBetResult = result,
+                betWins = betWins + if (won) 1 else 0,
+                betLosses = betLosses + if (!won && !flat) 1 else 0,
+            ),
+            result = result,
+            cashDelta = payout,
+        )
+    }
+
+    /** 竞猜胜率；还没有结算过时返回 null。 */
+    fun betWinRate(): Double? {
+        val settled = betWins + betLosses
+        if (settled <= 0) return null
+        return betWins.toDouble() / settled
     }
 
     /** 权益曲线的最大回撤（0.0–1.0）。 */
@@ -3909,7 +4037,8 @@ internal data class StockState(
             (position.marginCoins + position.pnl(asset, asset.priceAt(now)) -
                 position.feeCoins).coerceAtLeast(0)
         }
-        val pool = available + frozen + holdingsValue + shortsValue
+        // 等待结算的竞猜本金尚未回到金币，重开时按退款处理。
+        val pool = available + frozen + holdingsValue + shortsValue + (activeBet?.stake ?: 0)
         val repaid = minOf(pool, marginDebt)
         val finalCoins = pool - repaid
         val day = beijingDayIndex(now)
@@ -4179,6 +4308,9 @@ internal data class StockState(
 /** 一天的毫秒数，用于交易时段计算。 */
 internal const val DAY_MILLIS = 86_400_000L
 
+/** 综合指数涨跌幅绝对值小于 0.005% 时按平局处理，与界面两位小数保持一致。 */
+internal const val BET_FLAT_THRESHOLD_PERCENT = 0.005
+
 internal const val MINUTE_MILLIS = 60_000L
 
 /** 五档盘口快照的刷新周期；同一份快照只能被同一笔委托吃一次。 */
@@ -4378,6 +4510,14 @@ internal fun formatPercent(percent: Double): String =
     String.format(Locale.US, "%+.2f%%", percent)
 
 /** 不带符号的百分比，用于振幅等只有大小的指标。 */
+/**
+ * 全部模拟品种的等权平均涨跌幅，也就是行情页「模拟综合指数」的口径。
+ *
+ * 涨跌竞猜用同一组数字判定胜负，避免界面显示的指数和结算口径不一致。
+ */
+internal fun simulatedIndexChangePercent(now: Long): Double =
+    StockAsset.entries.map { it.changePercent(now) }.average()
+
 internal fun formatUnsignedPercent(percent: Double): String =
     String.format(Locale.US, "%.2f%%", percent)
 

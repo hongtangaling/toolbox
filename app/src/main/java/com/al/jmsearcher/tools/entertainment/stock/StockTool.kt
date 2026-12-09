@@ -118,6 +118,9 @@ import java.util.TimeZone
 private val UP_COLOR = Color(0xFFFF6B6B)
 private val DOWN_COLOR = Color(0xFF4ECB71)
 private val GOLD_COLOR = Color(0xFFFFC94D)
+
+/** 涨跌竞猜的快捷下注金额。 */
+private val BET_STAKES = listOf(10, 50, 100)
 private val MA10_COLOR = Color(0xFF9FB4FF)
 private val BOLL_UPPER_COLOR = Color(0xFFFFA94D)
 private val BOLL_LOWER_COLOR = Color(0xFF64B5F6)
@@ -343,6 +346,57 @@ object StockTool : Tool {
         }
 
         /**
+         * 押今天（或下一个交易日）模拟综合指数的涨跌。
+         *
+         * 下注时立即扣除本金，收盘后由 [settleUpkeep] 统一结算；同一时间
+         * 只允许一笔等待结算的竞猜。
+         */
+        fun placeIndexBet(directionUp: Boolean, stake: Int) {
+            val state = stockState
+            val available = coins
+            if (state == null || available == null) {
+                showToast("账户还没加载好，请稍后再试", ToastKind.WARNING)
+                return
+            }
+            if (state.activeBet != null) {
+                showToast("已有一笔竞猜等待收盘结算", ToastKind.WARNING)
+                return
+            }
+            if (stake <= 0 || stake > available) {
+                showToast("金币不足，去农场收一轮再来", ToastKind.WARNING)
+                return
+            }
+            val time = System.currentTimeMillis()
+            val day = StockMarket.CN.currentOrNextTradingDay(time)
+            if (day == null) {
+                showToast("暂时没有可竞猜的交易日", ToastKind.WARNING)
+                return
+            }
+            val next = state.placeIndexBet(
+                IndexBet(
+                    dayIndex = day.dayIndex,
+                    closeTime = day.end,
+                    directionUp = directionUp,
+                    stake = stake,
+                ),
+                available,
+            )
+            if (next === state) {
+                showToast("这笔竞猜没能提交，请稍后再试", ToastKind.WARNING)
+                return
+            }
+            stockState = next
+            persistStock()
+            applyCashDelta(-stake)
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            showToast(
+                "已押 ${if (directionUp) "看涨" else "看跌"} $stake 金币，" +
+                    "${formatClock(day.end)} 收盘后按综合指数结算",
+                ToastKind.SUCCESS,
+            )
+        }
+
+        /**
          * 账户日常结算：逆回购计息、融资利息补算、到期期权结算。
          *
          * 每秒都会调用，但只有跨天或真的有持仓到期时才写存档，避免
@@ -473,6 +527,18 @@ object StockTool : Tool {
                     messages += "$name ${item.quantity}张 已按 " +
                         "${asset?.priceText(item.price) ?: item.price} 元/张强赎，" +
                         "到账 ${item.proceeds} 金币"
+                }
+            }
+            val bet = state.settleIndexBet(time)
+            bet.result?.let { result ->
+                state = bet.state
+                cashDelta += bet.cashDelta
+                val change = formatPercent(result.changePercent)
+                messages += when {
+                    result.flat -> "指数竞猜平局（$change），退还本金 ${result.payout} 金币"
+                    result.won -> "指数竞猜命中！综合指数 $change，" +
+                        "返还 ${result.payout} 金币（净赚 ${result.stake}）"
+                    else -> "指数竞猜未中：综合指数 $change，${result.stake} 金币本金已扣除"
                 }
             }
             val available = (coins ?: 0) + cashDelta
@@ -904,6 +970,7 @@ object StockTool : Tool {
                     onToggleWatch = { toggleWatch(it) },
                     onShowReport = { showReport = true },
                     onRequestReset = { showReset = true },
+                    onPlaceBet = { up, stake -> placeIndexBet(up, stake) },
                     onRequestBuy = { quantity ->
                         // 市价买入从卖一开始逐档吃单，按加权均价成交。
                         val quote = selectedAsset.marketQuote(quantity, isBuy = true, now = now)
@@ -1240,6 +1307,22 @@ object StockTool : Tool {
                             "市场快讯：根据模拟行情与账户状态确定性生成，包含转债公告、" +
                                 "持仓异动、转股价值跟踪、市场概览与到期提醒。快讯只作信息" +
                                 "展示，不接入真实资讯，也不会改变价格，不构成投资建议。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "技术指标与市场情绪：日 K / 周 K 可切换 MA5/MA10、BOLL(20,2)、" +
+                                "RSI(14) 与 MACD(12,26,9)，底部用偏多 / 偏空 / 震荡概括当前" +
+                                "结构；市场情绪按盘口买盘 40%、逐笔主动买入 35%、均线结构" +
+                                "25% 加权成 0–100 分。它们只换算已有的模拟行情与盘口，" +
+                                "不参与撮合、不改变价格，也不构成投资建议。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "每日涨跌竞猜：行情页可押当前交易日（收盘后顺延到下一交易日）" +
+                                "15:00 的模拟综合指数收盘涨跌，指数为全部品种当日涨跌幅的" +
+                                "等权平均。下注立即扣除本金，猜中双倍返还、猜错本金不退、" +
+                                "涨跌幅四舍五入为 0.00% 时退还本金；同一时间只能有一笔" +
+                                "等待结算。竞猜是纯娱乐玩法，不接入真实指数或资金。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -1654,6 +1737,7 @@ private fun StockContent(
     onOpenFarm: () -> Unit,
     onShowReport: () -> Unit,
     onRequestReset: () -> Unit,
+    onPlaceBet: (Boolean, Int) -> Unit,
     onRequestBuy: (Int) -> Unit,
     onRequestSell: (Int) -> Unit,
     onRequestLimitBuy: (Double?) -> Unit,
@@ -1705,6 +1789,7 @@ private fun StockContent(
                     onSelectSort = onSelectSort,
                     onToggleWatch = onToggleWatch,
                     onOpenPositions = { onSelectTab(StockTab.POSITIONS) },
+                    onPlaceBet = onPlaceBet,
                 )
 
                 StockTab.DETAIL -> DetailPage(
@@ -1767,6 +1852,7 @@ private fun MarketPage(
     onSelectSort: (MarketSort) -> Unit,
     onToggleWatch: (StockAsset) -> Unit,
     onOpenPositions: () -> Unit,
+    onPlaceBet: (Boolean, Int) -> Unit,
 ) {
     val assets = StockAsset.entries
         .filter { category == null || it.category == category }
@@ -1796,6 +1882,12 @@ private fun MarketPage(
             onClick = onOpenPositions,
         )
         MarketOverview(now = now)
+        IndexBetCard(
+            state = state,
+            coins = coins,
+            now = now,
+            onPlaceBet = onPlaceBet,
+        )
         CategoryFilter(
             selected = category,
             watchOnly = watchOnly,
@@ -2142,8 +2234,8 @@ private fun StockGuideDialog(onDismiss: () -> Unit) {
                     }
 
                     GuideSection("② 四个页面分别看什么") {
-                        GuideTerm("行情", "账户概览、模拟指数、分类筛选和全部品种。点品种进详情，点右侧星标加自选。")
-                        GuideTerm("详情", "当前品种的现价、分时/K 线、五档盘口、持仓，以及买入、卖出、限价、条件单等全部按钮。")
+                        GuideTerm("行情", "账户概览、模拟指数、每日涨跌竞猜、分类筛选和全部品种。点品种进详情，点右侧星标加自选。")
+                        GuideTerm("详情", "当前品种的现价、分时/K 线（可切换均线、BOLL、RSI、MACD）、市场情绪、五档盘口、持仓，以及买入、卖出、限价、条件单等全部按钮。")
                         GuideTerm("持仓", "账户卡、当前委托、我的持仓、融券空单、成交记录；绩效报告和清空重开也在这里。")
                         GuideTerm("资讯", "全部市场快讯、这份新手说明书、模拟盘规则与免责声明。")
                     }
@@ -2169,6 +2261,11 @@ private fun StockGuideDialog(onDismiss: () -> Unit) {
                         GuideTerm("五档盘口", "买一到买五、卖一到卖五的报价和挂单数量。")
                         GuideTerm("买一 / 卖一", "当前最高的买价和最低的卖价，两者之差叫价差。")
                         GuideTerm("成交量", "一段时间内成交的份数或手数。")
+                        GuideTerm("BOLL", "布林带：20 日均线加减 2 倍标准差，看价格相对高低与波动收窄。")
+                        GuideTerm("RSI", "相对强弱指标，70 以上常叫超买、30 以下叫超卖，强趋势里会长时间停在极值。")
+                        GuideTerm("MACD", "快慢均线差值与信号线；DIF 在 DEA 上方、柱状图翻红偏多，反之为偏空。")
+                        GuideTerm("市场情绪", "把盘口买盘、逐笔主动买入和均线结构加权成 0–100 分，只描述当前模拟盘面。")
+                        GuideTerm("涨跌竞猜", "押模拟综合指数收盘涨跌，猜中双倍返还、猜错不退、平局退款，纯娱乐玩法。")
 
                         GuideSubheading("下委托")
                         GuideTerm("市价单", "不指定价格，按当前盘口立刻成交，买多了会有滑点。")
@@ -2182,7 +2279,7 @@ private fun StockGuideDialog(onDismiss: () -> Unit) {
                         GuideSubheading("看账户")
                         GuideTerm("可用资金", "现在能拿来买入的金币，不含已冻结部分。")
                         GuideTerm("持仓市值", "全部持仓按现价折算的总价值。")
-                        GuideTerm("总资产", "可用资金 + 冻结资金 + 持仓市值 + 融券保证金与浮盈 − 融资负债。")
+                        GuideTerm("总资产", "可用资金 + 冻结资金 + 等待结算的竞猜本金 + 持仓市值 + 融券保证金与浮盈 − 融资负债。")
                         GuideTerm("成本价", "买入的加权平均价，含佣金；加仓、分红送转后会变化。")
                         GuideTerm("浮动盈亏", "持仓还没卖出时的账面盈亏。")
                         GuideTerm("已实现盈亏", "卖出后真正落袋的盈亏。")
@@ -2789,7 +2886,7 @@ private fun AccountCard(
 @Composable
 private fun MarketOverview(now: Long) {
     val changes = StockAsset.entries.map { it.changePercent(now) }
-    val average = changes.average()
+    val average = simulatedIndexChangePercent(now)
     val up = changes.count { it > 0.005 }
     val down = changes.count { it < -0.005 }
     val flat = changes.size - up - down
@@ -2899,6 +2996,223 @@ private fun MarketOverview(now: Long) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+/**
+ * 每日涨跌竞猜：押今天（或下一交易日）模拟综合指数收盘涨跌。
+ *
+ * 下注即扣本金，猜中双倍返还、猜错本金不退、平局退款。纯娱乐玩法，
+ * 不涉及真实资金或证券交易。
+ */
+@Composable
+private fun IndexBetCard(
+    state: StockState,
+    coins: Int,
+    now: Long,
+    onPlaceBet: (Boolean, Int) -> Unit,
+) {
+    val active = state.activeBet
+    var directionUp by remember { mutableStateOf(true) }
+    var stake by remember { mutableIntStateOf(BET_STAKES.first()) }
+    val settled = state.betWins + state.betLosses
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(GOLD_COLOR.copy(alpha = 0.14f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (directionUp) {
+                            Icons.Outlined.TrendingUp
+                        } else {
+                            Icons.Outlined.TrendingDown
+                        },
+                        contentDescription = null,
+                        tint = if (directionUp) UP_COLOR else DOWN_COLOR,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "每日涨跌竞猜",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "押模拟综合指数收盘涨跌",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (settled > 0) {
+                    Text(
+                        text = "战绩 ${state.betWins} 胜 ${state.betLosses} 负",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (active != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (active.directionUp) "看涨" else "看跌",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active.directionUp) UP_COLOR else DOWN_COLOR,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "已押 ${active.stake} 金币",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (now < active.closeTime) {
+                                    "等待 ${formatClock(active.closeTime)} 收盘结算"
+                                } else {
+                                    "已收盘，等待结算"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            text = "猜中 ×2",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = directionUp,
+                        onClick = { directionUp = true },
+                        label = {
+                            Text(
+                                text = "看涨",
+                                color = if (directionUp) UP_COLOR else Color.Unspecified,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.TrendingUp,
+                                contentDescription = null,
+                                tint = UP_COLOR,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                    FilterChip(
+                        selected = !directionUp,
+                        onClick = { directionUp = false },
+                        label = {
+                            Text(
+                                text = "看跌",
+                                color = if (!directionUp) DOWN_COLOR else Color.Unspecified,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.TrendingDown,
+                                contentDescription = null,
+                                tint = DOWN_COLOR,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BET_STAKES.forEach { option ->
+                        FilterChip(
+                            selected = stake == option,
+                            onClick = { stake = option },
+                            enabled = option <= coins,
+                            label = { Text("$option") },
+                        )
+                    }
+                    FilterChip(
+                        selected = coins > 0 && stake == coins,
+                        onClick = { stake = coins },
+                        enabled = coins > 0,
+                        label = { Text("全押") },
+                    )
+                }
+                Button(
+                    onClick = { onPlaceBet(directionUp, stake) },
+                    enabled = coins >= stake && stake > 0,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (coins >= stake && stake > 0) {
+                            "下注 $stake 金币 · ${if (directionUp) "看涨" else "看跌"}"
+                        } else {
+                            "金币不足，去农场收一轮"
+                        },
+                    )
+                }
+            }
+
+            state.lastBetResult?.let { result ->
+                val tone = when {
+                    result.flat -> MaterialTheme.colorScheme.onSurfaceVariant
+                    result.won -> UP_COLOR
+                    else -> DOWN_COLOR
+                }
+                Text(
+                    text = buildString {
+                        append("上次：押")
+                        append(if (result.directionUp) "看涨" else "看跌")
+                        append(" · 指数 ")
+                        append(formatPercent(result.changePercent))
+                        append(" · ")
+                        if (result.flat) {
+                            append("平局退款")
+                        } else if (result.won) {
+                            append("命中 +${result.payout - result.stake}")
+                        } else {
+                            append("未中 -${result.stake}")
+                        }
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tone,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Text(
+                text = "猜中双倍返还，猜错本金不退，平局退款；仅娱乐模拟，" +
+                    "不涉及真实资金或证券交易。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            )
         }
     }
 }

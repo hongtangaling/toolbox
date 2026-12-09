@@ -150,6 +150,25 @@ internal fun encodeStockState(state: StockState): String {
     }
     val cbCooldown = JSONObject()
     state.cbCooldown.forEach { (id, day) -> cbCooldown.put(id, day) }
+    val activeBet = state.activeBet?.let { bet ->
+        JSONObject().apply {
+            put("day", bet.dayIndex)
+            put("close", bet.closeTime)
+            put("up", bet.directionUp)
+            put("stake", bet.stake)
+        }
+    }
+    val lastBetResult = state.lastBetResult?.let { result ->
+        JSONObject().apply {
+            put("day", result.dayIndex)
+            put("up", result.directionUp)
+            put("stake", result.stake)
+            put("change", result.changePercent)
+            put("won", result.won)
+            put("flat", result.flat)
+            put("payout", result.payout)
+        }
+    }
     return JSONObject().apply {
         put("trades", state.trades)
         put("realizedCoins", state.realizedCoins)
@@ -169,6 +188,10 @@ internal fun encodeStockState(state: StockState): String {
         if (cbEvents.length() > 0) put("cbEvents", cbEvents)
         if (state.cbCheckDay > 0L) put("cbCheckDay", state.cbCheckDay)
         if (cbCooldown.length() > 0) put("cbCooldown", cbCooldown)
+        if (activeBet != null) put("activeBet", activeBet)
+        if (lastBetResult != null) put("lastBetResult", lastBetResult)
+        if (state.betWins > 0) put("betWins", state.betWins)
+        if (state.betLosses > 0) put("betLosses", state.betLosses)
     }.toString()
 }
 
@@ -343,6 +366,38 @@ internal fun decodeStockState(raw: String?): StockState {
                 if (day > 0L) cbCooldown[id] = day
             }
         }
+        val activeBet = json.optJSONObject("activeBet")?.let { item ->
+            val stake = item.optInt("stake", 0)
+            val closeTime = item.optLong("close", 0L)
+            val dayIndex = item.optLong("day", 0L)
+            if (stake <= 0 || closeTime <= 0L || dayIndex <= 0L) {
+                null
+            } else {
+                IndexBet(
+                    dayIndex = dayIndex,
+                    closeTime = closeTime,
+                    directionUp = item.optBoolean("up", true),
+                    stake = stake,
+                )
+            }
+        }
+        val lastBetResult = json.optJSONObject("lastBetResult")?.let { item ->
+            val stake = item.optInt("stake", 0)
+            val dayIndex = item.optLong("day", 0L)
+            if (stake <= 0 || dayIndex <= 0L) {
+                null
+            } else {
+                IndexBetResult(
+                    dayIndex = dayIndex,
+                    directionUp = item.optBoolean("up", true),
+                    stake = stake,
+                    changePercent = item.optDouble("change", 0.0),
+                    won = item.optBoolean("won", false),
+                    flat = item.optBoolean("flat", false),
+                    payout = item.optInt("payout", 0).coerceAtLeast(0),
+                )
+            }
+        }
         val marginDebt = json.optInt("marginDebt", 0).coerceAtLeast(0)
         StockState(
             holdings = holdings,
@@ -367,6 +422,10 @@ internal fun decodeStockState(raw: String?): StockState {
             cbEvents = cbEvents,
             cbCheckDay = json.optLong("cbCheckDay", 0L).coerceAtLeast(0L),
             cbCooldown = cbCooldown,
+            activeBet = activeBet,
+            lastBetResult = lastBetResult,
+            betWins = json.optInt("betWins", 0).coerceAtLeast(0),
+            betLosses = json.optInt("betLosses", 0).coerceAtLeast(0),
         )
     }.getOrDefault(StockState())
 }
