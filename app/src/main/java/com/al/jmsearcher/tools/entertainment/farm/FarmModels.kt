@@ -1,0 +1,279 @@
+package com.al.jmsearcher.tools.entertainment.farm
+
+import androidx.annotation.DrawableRes
+import com.al.jmsearcher.R
+
+/**
+ * 作物种类。
+ *
+ * 生长时间按真实时间计算，离开页面或退出应用后仍会继续生长；
+ * 这里使用较短的时长，方便在通勤途中看到变化，而不是模拟真实农时。
+ *
+ * [frames] 是从种子到成熟的 6 帧像素图，来自 CC0 素材 Crop Spritesheet。
+ */
+internal enum class CropType(
+    val id: String,
+    val displayName: String,
+    val seedCost: Int,
+    val sellPrice: Int,
+    val growMillis: Long,
+    @DrawableRes val frames: List<Int>,
+) {
+    TURNIP(
+        id = "turnip",
+        displayName = "萝卜",
+        seedCost = 10,
+        sellPrice = 24,
+        growMillis = 60_000L,
+        frames = listOf(
+            R.drawable.farm_turnip_0,
+            R.drawable.farm_turnip_1,
+            R.drawable.farm_turnip_2,
+            R.drawable.farm_turnip_3,
+            R.drawable.farm_turnip_4,
+            R.drawable.farm_turnip_5,
+        ),
+    ),
+    WHEAT(
+        id = "wheat",
+        displayName = "小麦",
+        seedCost = 25,
+        sellPrice = 60,
+        growMillis = 180_000L,
+        frames = listOf(
+            R.drawable.farm_wheat_0,
+            R.drawable.farm_wheat_1,
+            R.drawable.farm_wheat_2,
+            R.drawable.farm_wheat_3,
+            R.drawable.farm_wheat_4,
+            R.drawable.farm_wheat_5,
+        ),
+    ),
+    TOMATO(
+        id = "tomato",
+        displayName = "番茄",
+        seedCost = 60,
+        sellPrice = 150,
+        growMillis = 360_000L,
+        frames = listOf(
+            R.drawable.farm_tomato_0,
+            R.drawable.farm_tomato_1,
+            R.drawable.farm_tomato_2,
+            R.drawable.farm_tomato_3,
+            R.drawable.farm_tomato_4,
+            R.drawable.farm_tomato_5,
+        ),
+    ),
+    CORN(
+        id = "corn",
+        displayName = "玉米",
+        seedCost = 120,
+        sellPrice = 320,
+        growMillis = 600_000L,
+        frames = listOf(
+            R.drawable.farm_corn_0,
+            R.drawable.farm_corn_1,
+            R.drawable.farm_corn_2,
+            R.drawable.farm_corn_3,
+            R.drawable.farm_corn_4,
+            R.drawable.farm_corn_5,
+        ),
+    ),
+    STRAWBERRY(
+        id = "strawberry",
+        displayName = "草莓",
+        seedCost = 200,
+        sellPrice = 560,
+        growMillis = 900_000L,
+        frames = listOf(
+            R.drawable.farm_strawberry_0,
+            R.drawable.farm_strawberry_1,
+            R.drawable.farm_strawberry_2,
+            R.drawable.farm_strawberry_3,
+            R.drawable.farm_strawberry_4,
+            R.drawable.farm_strawberry_5,
+        ),
+    ),
+    GRAPES(
+        id = "grapes",
+        displayName = "葡萄",
+        seedCost = 320,
+        sellPrice = 920,
+        growMillis = 1_200_000L,
+        frames = listOf(
+            R.drawable.farm_grapes_0,
+            R.drawable.farm_grapes_1,
+            R.drawable.farm_grapes_2,
+            R.drawable.farm_grapes_3,
+            R.drawable.farm_grapes_4,
+            R.drawable.farm_grapes_5,
+        ),
+    ),
+    PINEAPPLE(
+        id = "pineapple",
+        displayName = "菠萝",
+        seedCost = 500,
+        sellPrice = 1_500,
+        growMillis = 1_800_000L,
+        frames = listOf(
+            R.drawable.farm_pineapple_0,
+            R.drawable.farm_pineapple_1,
+            R.drawable.farm_pineapple_2,
+            R.drawable.farm_pineapple_3,
+            R.drawable.farm_pineapple_4,
+            R.drawable.farm_pineapple_5,
+        ),
+    ),
+    SUNFLOWER(
+        id = "sunflower",
+        displayName = "向日葵",
+        seedCost = 800,
+        sellPrice = 2_600,
+        growMillis = 2_700_000L,
+        frames = listOf(
+            R.drawable.farm_sunflower_0,
+            R.drawable.farm_sunflower_1,
+            R.drawable.farm_sunflower_2,
+            R.drawable.farm_sunflower_3,
+            R.drawable.farm_sunflower_4,
+            R.drawable.farm_sunflower_5,
+        ),
+    ),
+    ;
+
+    /** 成熟时的立绘，也用作种子选择条上的图标。 */
+    val matureFrame: Int get() = frames.last()
+
+    companion object {
+        fun fromId(id: String?): CropType? = entries.firstOrNull { it.id == id }
+    }
+}
+
+/** 一块地：空地时 [crop] 为 null；[watered] 表示这块作物已经浇过水。 */
+internal data class FarmPlot(
+    val crop: CropType? = null,
+    val plantedAt: Long = 0L,
+    val watered: Boolean = false,
+) {
+    val isEmpty: Boolean get() = crop == null
+}
+
+/**
+ * 整个农场的存档状态。
+ *
+ * 所有时间都以调用方传入的 [now]（毫秒时间戳）为准，方便单元测试，
+ * 也不依赖设备时钟之外的任何服务。
+ */
+internal data class FarmState(
+    val coins: Int = STARTING_COINS,
+    val harvests: Int = 0,
+    val plots: List<FarmPlot> = List(PLOT_COUNT) { FarmPlot() },
+) {
+
+    fun plot(index: Int): FarmPlot = plots[index]
+
+    fun canPlant(index: Int, crop: CropType): Boolean =
+        index in plots.indices && plots[index].isEmpty && coins >= crop.seedCost
+
+    /** 播种：扣掉种子钱并记录种植时间；条件不满足时原样返回。 */
+    fun plant(index: Int, crop: CropType, now: Long): FarmState {
+        if (!canPlant(index, crop)) return this
+        val updated = plots.toMutableList()
+        updated[index] = FarmPlot(crop = crop, plantedAt = now)
+        return copy(coins = coins - crop.seedCost, plots = updated)
+    }
+
+    /** 浇水：一次性为这块作物补上 20% 的生长进度；成熟或已浇过水时无效。 */
+    fun water(index: Int, now: Long): FarmState {
+        if (index !in plots.indices) return this
+        val plot = plots[index]
+        if (plot.crop == null || plot.watered || plot.isMature(now)) return this
+        val updated = plots.toMutableList()
+        updated[index] = plot.copy(watered = true)
+        return copy(plots = updated)
+    }
+
+    /** 收获：只对成熟作物生效，卖出后金币入账并清空地块。 */
+    fun harvest(index: Int, now: Long): FarmState {
+        if (index !in plots.indices) return this
+        val plot = plots[index]
+        val crop = plot.crop ?: return this
+        if (!plot.isMature(now)) return this
+        val updated = plots.toMutableList()
+        updated[index] = FarmPlot()
+        return copy(coins = coins + crop.sellPrice, harvests = harvests + 1, plots = updated)
+    }
+
+    fun waterAll(now: Long): FarmState {
+        var result = this
+        plots.indices.forEach { index -> result = result.water(index, now) }
+        return result
+    }
+
+    fun harvestAll(now: Long): FarmState {
+        var result = this
+        plots.indices.forEach { index -> result = result.harvest(index, now) }
+        return result
+    }
+
+    fun reset(): FarmState = FarmState()
+
+    companion object {
+        const val PLOT_COUNT = 9
+        const val COLUMNS = 3
+        const val STARTING_COINS = 50
+        const val WATER_BONUS_RATIO = 0.2f
+
+        fun waterBonusMillis(crop: CropType): Long =
+            (crop.growMillis * WATER_BONUS_RATIO).toLong()
+    }
+}
+
+/** 生长进度（0–1），浇过水的作物会额外补上 20% 的时长。 */
+internal fun FarmPlot.progress(now: Long): Float {
+    val crop = crop ?: return 0f
+    if (plantedAt <= 0L) return 0f
+    val elapsed = (now - plantedAt).coerceAtLeast(0L) +
+        if (watered) FarmState.waterBonusMillis(crop) else 0L
+    return (elapsed.toFloat() / crop.growMillis).coerceIn(0f, 1f)
+}
+
+internal fun FarmPlot.isMature(now: Long): Boolean =
+    crop != null && progress(now) >= 1f
+
+/** 距离成熟还剩多少毫秒；已成熟返回 0。 */
+internal fun FarmPlot.remainingMillis(now: Long): Long {
+    val crop = crop ?: return 0L
+    if (plantedAt <= 0L) return crop.growMillis
+    val elapsed = (now - plantedAt).coerceAtLeast(0L) +
+        if (watered) FarmState.waterBonusMillis(crop) else 0L
+    return (crop.growMillis - elapsed).coerceAtLeast(0L)
+}
+
+/**
+ * 返回应该显示的贴图帧：0 是刚播下的种子，5 是成熟立绘。
+ *
+ * 帧图来自 6 列像素精灵（种子→成熟），未成熟时最多显示到第 4 帧。
+ */
+internal fun FarmPlot.frameIndex(now: Long): Int {
+    if (crop == null) return 0
+    val value = progress(now)
+    return when {
+        value >= 1f -> 5
+        value >= 0.78f -> 4
+        value >= 0.58f -> 3
+        value >= 0.38f -> 2
+        value >= 0.18f -> 1
+        else -> 0
+    }
+}
+
+/** 把剩余时间格式化成「N 秒 / N 分 / N 小时」。 */
+internal fun formatGrowthTime(millis: Long): String {
+    val seconds = ((millis + 999L) / 1000L).coerceAtLeast(0L)
+    return when {
+        seconds < 60L -> "$seconds 秒"
+        seconds < 3600L -> "${(seconds + 59L) / 60L} 分钟"
+        else -> "${(seconds + 3599L) / 3600L} 小时"
+    }
+}

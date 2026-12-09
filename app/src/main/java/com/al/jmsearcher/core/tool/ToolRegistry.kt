@@ -7,6 +7,7 @@ import com.al.jmsearcher.tools.developer.JsonFormatterTool
 import com.al.jmsearcher.tools.device.noise.NoiseMeterTool
 import com.al.jmsearcher.tools.device.remote.RemoteControlTool
 import com.al.jmsearcher.tools.device.sensors.SensorDashboardTool
+import com.al.jmsearcher.tools.entertainment.farm.FarmTool
 import com.al.jmsearcher.tools.entertainment.fireworks.FireworksTool
 import com.al.jmsearcher.tools.entertainment.tarot.TarotTool
 import com.al.jmsearcher.tools.image.ImageCompressorTool
@@ -63,6 +64,7 @@ object ToolRegistry {
         // 娱乐
         TarotTool,
         FireworksTool,
+        FarmTool,
         // 其他
         QrWorkshopTool,
         ImageCompressorTool,

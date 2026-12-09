@@ -1,0 +1,166 @@
+package com.al.jmsearcher.tools.entertainment.farm
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FarmModelsTest {
+
+    private val start = 1_000_000L
+    private val turnip = CropType.TURNIP
+
+    private fun planted(): FarmState =
+        FarmState().plant(index = 0, crop = turnip, now = start)
+
+    @Test
+    fun `初始农场有九块空地和五十金币`() {
+        val state = FarmState()
+        assertEquals(FarmState.PLOT_COUNT, state.plots.size)
+        assertEquals(50, state.coins)
+        assertTrue(state.plots.all { it.isEmpty })
+    }
+
+    @Test
+    fun `播种扣除种子费用并记录时间`() {
+        val state = planted()
+        val plot = state.plot(0)
+        assertEquals(turnip, plot.crop)
+        assertEquals(start, plot.plantedAt)
+        assertFalse(plot.watered)
+        assertEquals(40, state.coins)
+        assertTrue(state.plot(1).isEmpty)
+    }
+
+    @Test
+    fun `金币不足或地块已占用时不能播种`() {
+        val broke = FarmState(coins = 5)
+        assertEquals(broke, broke.plant(0, turnip, start))
+
+        val occupied = planted()
+        assertEquals(occupied, occupied.plant(0, CropType.CORN, start))
+    }
+
+    @Test
+    fun `作物按真实时间推进六个生长帧`() {
+        val plot = planted().plot(0)
+        assertEquals(0, plot.frameIndex(start))
+        assertEquals(1, plot.frameIndex(start + 12_000L))
+        assertEquals(2, plot.frameIndex(start + 24_000L))
+        assertEquals(3, plot.frameIndex(start + 36_000L))
+        assertEquals(4, plot.frameIndex(start + 48_000L))
+        assertEquals(5, plot.frameIndex(start + 60_000L))
+        assertTrue(plot.isMature(start + 60_000L))
+        assertFalse(plot.isMature(start + 59_000L))
+    }
+
+    @Test
+    fun `浇水缩短两成生长时间`() {
+        val state = planted().water(0, start)
+        val plot = state.plot(0)
+        assertTrue(plot.watered)
+        // 60 秒作物浇过水后 48 秒即可成熟。
+        assertFalse(plot.isMature(start + 47_000L))
+        assertTrue(plot.isMature(start + 48_000L))
+        assertEquals(0L, plot.remainingMillis(start + 60_000L))
+    }
+
+    @Test
+    fun `浇水只生效一次且成熟后无效`() {
+        val once = planted().water(0, start)
+        assertEquals(once, once.water(0, start))
+
+        val mature = planted().water(0, start + 60_000L)
+        assertFalse(mature.plot(0).watered)
+    }
+
+    @Test
+    fun `收获成熟作物增加金币和次数并清空地块`() {
+        val state = planted()
+            .water(0, start)
+            .harvest(0, start + 60_000L)
+        assertEquals(40 + turnip.sellPrice, state.coins)
+        assertEquals(1, state.harvests)
+        assertTrue(state.plot(0).isEmpty)
+    }
+
+    @Test
+    fun `未成熟不能收获`() {
+        val state = planted()
+        assertEquals(state, state.harvest(0, start + 30_000L))
+        assertEquals(40, state.coins)
+        assertEquals(0, state.harvests)
+    }
+
+    @Test
+    fun `全部收获只收成熟的地块`() {
+        val state = FarmState()
+            .plant(0, CropType.TURNIP, start)
+            .plant(1, CropType.TURNIP, start + 30_000L)
+            .harvestAll(start + 60_000L)
+        assertTrue(state.plot(0).isEmpty)
+        assertEquals(CropType.TURNIP, state.plot(1).crop)
+        assertEquals(1, state.harvests)
+        assertEquals(50 - 10 - 10 + turnip.sellPrice, state.coins)
+    }
+
+    @Test
+    fun `全部浇水跳过成熟和已浇水地块`() {
+        val state = FarmState()
+            .plant(0, CropType.TURNIP, start)
+            .plant(1, CropType.TURNIP, start)
+            .water(1, start)
+            .waterAll(start + 65_000L)
+        // 0 号已经自然成熟，1 号此前已浇过水，二者都不会被再次修改。
+        assertFalse(state.plot(0).watered)
+        assertTrue(state.plot(1).watered)
+    }
+
+    @Test
+    fun `存档编码解码保持一致`() {
+        val state = FarmState(coins = 321, harvests = 7)
+            .plant(0, CropType.TOMATO, start)
+            .plant(4, CropType.CORN, start + 5_000L)
+            .water(0, start + 10_000L)
+        assertEquals(state, decodeFarmState(encodeFarmState(state)))
+    }
+
+    @Test
+    fun `损坏的存档回退到默认农场`() {
+        assertEquals(FarmState(), decodeFarmState("not json"))
+        assertEquals(FarmState(), decodeFarmState(null))
+        assertEquals(FarmState(), decodeFarmState(""))
+
+        val negativeCoins = decodeFarmState("""{"coins":-5,"plots":[]}""")
+        assertEquals(0, negativeCoins.coins)
+        assertTrue(negativeCoins.plots.all { it.isEmpty })
+    }
+
+    @Test
+    fun `重置恢复初始状态`() {
+        val state = planted().harvest(0, start + 60_000L)
+        assertEquals(FarmState(), state.reset())
+    }
+
+    @Test
+    fun `每种作物都有六帧且资源有效`() {
+        CropType.entries.forEach { crop ->
+            assertEquals("${crop.displayName}应有六帧贴图", 6, crop.frames.size)
+            assertTrue("${crop.displayName}的贴图资源不能为 0", crop.frames.all { it != 0 })
+            assertEquals(crop.frames.size, crop.frames.distinct().size)
+            assertEquals(crop.frames.last(), crop.matureFrame)
+        }
+        assertNull(CropType.fromId("unknown"))
+        assertEquals(CropType.TURNIP, CropType.fromId("turnip"))
+    }
+
+    @Test
+    fun `长时间未登录的作物直接显示成熟`() {
+        val plot = planted().water(0, start).plot(0)
+        assertEquals(5, plot.frameIndex(start + 24 * 60 * 60_000L))
+        assertEquals("0 秒", formatGrowthTime(0L))
+        assertEquals("1 分钟", formatGrowthTime(60_000L))
+        assertEquals("2 小时", formatGrowthTime(7_200_000L))
+    }
+}
