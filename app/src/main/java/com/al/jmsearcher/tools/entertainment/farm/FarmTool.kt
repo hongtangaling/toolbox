@@ -25,6 +25,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -156,10 +157,6 @@ object FarmTool : Tool {
         var toastId by remember { mutableIntStateOf(0) }
         var showResetDialog by remember { mutableStateOf(false) }
 
-        LaunchedEffect(store) {
-            state = store.load()
-        }
-
         // 半秒刷新一次，让剩余时间和生长进度平滑变化。
         LaunchedEffect(Unit) {
             while (true) {
@@ -188,13 +185,36 @@ object FarmTool : Tool {
             toast: String? = null,
             kind: ToastKind = ToastKind.SUCCESS,
         ) {
-            if (next == state) {
+            // 任何操作都不会把玩家留在「没钱买种子且农场全空」的死局里。
+            val playable = next.starterGrantIfNeeded()
+            if (playable == state) {
                 if (toast != null) showToast(toast, kind)
                 return
             }
-            state = next
-            scope.launch { store.save(next) }
+            state = playable
+            scope.launch { store.save(playable) }
             if (toast != null) showToast(toast, kind)
+        }
+
+        LaunchedEffect(store) {
+            val loaded = store.load()
+            val granted = loaded.starterGrantIfNeeded()
+            state = granted
+            if (granted != loaded) {
+                scope.launch { store.save(granted) }
+                showToast(
+                    "农场空空的，先送你 ${FarmState.MIN_SEED_COST} 金币买种子",
+                    ToastKind.INFO,
+                )
+            } else {
+                // 挂机回来时先提醒有哪些作物已经成熟，不用逐块找。
+                val matureCount = granted.plots.count {
+                    it.isMature(System.currentTimeMillis())
+                }
+                if (matureCount > 0) {
+                    showToast("欢迎回来，$matureCount 块作物已经成熟", ToastKind.SUCCESS)
+                }
+            }
         }
 
         val handlePlotClick: (Int) -> Unit = { index ->
@@ -256,6 +276,26 @@ object FarmTool : Tool {
                     selectedCrop = selectedCrop,
                     onSelectCrop = { selectedCrop = it },
                     onPlotClick = handlePlotClick,
+                    onPlantAll = {
+                        val next = current.plantAll(selectedCrop, now)
+                        val planted = current.plots.count { it.isEmpty } -
+                            next.plots.count { it.isEmpty }
+                        when {
+                            planted > 0 -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                commit(next, "一键播种 $planted 块${selectedCrop.displayName}")
+                            }
+
+                            current.plots.none { it.isEmpty } ->
+                                showToast("没有可播种的空地", ToastKind.INFO)
+
+                            else -> showToast(
+                                "金币不足：${selectedCrop.displayName}种子需要 " +
+                                    "${selectedCrop.seedCost} 金币",
+                                ToastKind.WARNING,
+                            )
+                        }
+                    },
                     onWaterAll = {
                         val next = current.waterAll(now)
                         if (next != current) {
@@ -279,20 +319,27 @@ object FarmTool : Tool {
                         )
                     },
                     onExpand = {
-                        val next = current.expand()
+                        val expanded = current.expand()
+                        val next = expanded.starterGrantIfNeeded()
+                        val rescued = next != expanded
                         val kind = when {
-                            next != current -> ToastKind.SUCCESS
+                            expanded != current -> ToastKind.SUCCESS
                             current.isFullyExpanded -> ToastKind.INFO
                             else -> ToastKind.WARNING
                         }
-                        if (next != current) {
+                        if (expanded != current) {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         }
                         commit(
                             next,
                             when {
-                                next != current ->
-                                    "开垦成功：农场扩大到 ${next.gridSize}×${next.gridSize}"
+                                expanded != current ->
+                                    "开垦成功：农场扩大到 ${next.gridSize}×${next.gridSize}" +
+                                        if (rescued) {
+                                            "，并送你 ${FarmState.MIN_SEED_COST} 金币买种子"
+                                        } else {
+                                            ""
+                                        }
                                 current.isFullyExpanded -> "所有土地都已开垦"
                                 else -> "金币不足：开垦需要 ${current.expansionCost} 金币"
                             },
@@ -347,6 +394,7 @@ private fun FarmContent(
     selectedCrop: CropType,
     onSelectCrop: (CropType) -> Unit,
     onPlotClick: (Int) -> Unit,
+    onPlantAll: () -> Unit,
     onWaterAll: () -> Unit,
     onHarvestAll: () -> Unit,
     onExpand: () -> Unit,
@@ -379,6 +427,8 @@ private fun FarmContent(
         ActionRow(
             state = state,
             now = now,
+            selectedCrop = selectedCrop,
+            onPlantAll = onPlantAll,
             onWaterAll = onWaterAll,
             onHarvestAll = onHarvestAll,
         )
@@ -595,7 +645,7 @@ private fun SeedChip(
             )
             Spacer(Modifier.width(3.dp))
             Text(
-                text = "${crop.growMillis / 60_000L} 分钟成熟",
+                text = "${formatGrowthTime(crop.growMillis)}成熟",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1201,40 +1251,73 @@ private fun LegendItem(color: Color, label: String) {
 private fun ActionRow(
     state: FarmState,
     now: Long,
+    selectedCrop: CropType,
+    onPlantAll: () -> Unit,
     onWaterAll: () -> Unit,
     onHarvestAll: () -> Unit,
 ) {
+    val emptyCount = state.plots.count { it.isEmpty }
+    val plantable = minOf(emptyCount, state.coins / selectedCrop.seedCost)
     val toWater = state.plots.count { it.crop != null && !it.watered && !it.isMature(now) }
     val mature = state.plots.count { it.isMature(now) }
+    val compactPadding = PaddingValues(horizontal = 8.dp)
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        OutlinedButton(
+            onClick = onPlantAll,
+            enabled = emptyCount > 0,
+            modifier = Modifier.weight(1f),
+            contentPadding = compactPadding,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Grass,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (plantable > 0) "播种 · $plantable" else "播种",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
+        }
         OutlinedButton(
             onClick = onWaterAll,
             enabled = toWater > 0,
             modifier = Modifier.weight(1f),
+            contentPadding = compactPadding,
         ) {
             Icon(
                 imageVector = Icons.Outlined.WaterDrop,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(16.dp),
             )
-            Spacer(Modifier.width(6.dp))
-            Text(if (toWater > 0) "浇水 · $toWater" else "全部浇水")
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (toWater > 0) "浇水 · $toWater" else "浇水",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
         }
         Button(
             onClick = onHarvestAll,
             enabled = mature > 0,
             modifier = Modifier.weight(1f),
+            contentPadding = compactPadding,
         ) {
             Icon(
                 imageVector = Icons.Outlined.ShoppingBasket,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(16.dp),
             )
-            Spacer(Modifier.width(6.dp))
-            Text(if (mature > 0) "收获 · $mature" else "全部收获")
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (mature > 0) "收获 · $mature" else "收获",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
         }
     }
 }

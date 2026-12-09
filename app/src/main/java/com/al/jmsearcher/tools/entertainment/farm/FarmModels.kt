@@ -6,8 +6,9 @@ import com.al.jmsearcher.R
 /**
  * 作物种类。
  *
- * 生长时间按真实时间计算，离开页面或退出应用后仍会继续生长；
- * 这里使用较短的时长，方便在通勤途中看到变化，而不是模拟真实农时。
+ * 生长时间按真实时间计算，离开页面或退出应用后仍会继续生长。
+ * 时长按挂机节奏设计：短作物 1 小时，长作物 45 小时，
+ * 适合一天打开一两次收一轮，而不是一直盯着屏幕。
  *
  * [frames] 是从种子到成熟的 6 帧像素图，来自 CC0 素材 Crop Spritesheet。
  */
@@ -24,7 +25,7 @@ internal enum class CropType(
         displayName = "萝卜",
         seedCost = 10,
         sellPrice = 24,
-        growMillis = 60_000L,
+        growMillis = 3_600_000L,
         frames = listOf(
             R.drawable.farm_turnip_0,
             R.drawable.farm_turnip_1,
@@ -39,7 +40,7 @@ internal enum class CropType(
         displayName = "小麦",
         seedCost = 25,
         sellPrice = 60,
-        growMillis = 180_000L,
+        growMillis = 10_800_000L,
         frames = listOf(
             R.drawable.farm_wheat_0,
             R.drawable.farm_wheat_1,
@@ -54,7 +55,7 @@ internal enum class CropType(
         displayName = "番茄",
         seedCost = 60,
         sellPrice = 150,
-        growMillis = 360_000L,
+        growMillis = 21_600_000L,
         frames = listOf(
             R.drawable.farm_tomato_0,
             R.drawable.farm_tomato_1,
@@ -69,7 +70,7 @@ internal enum class CropType(
         displayName = "玉米",
         seedCost = 120,
         sellPrice = 320,
-        growMillis = 600_000L,
+        growMillis = 36_000_000L,
         frames = listOf(
             R.drawable.farm_corn_0,
             R.drawable.farm_corn_1,
@@ -84,7 +85,7 @@ internal enum class CropType(
         displayName = "草莓",
         seedCost = 200,
         sellPrice = 560,
-        growMillis = 900_000L,
+        growMillis = 54_000_000L,
         frames = listOf(
             R.drawable.farm_strawberry_0,
             R.drawable.farm_strawberry_1,
@@ -99,7 +100,7 @@ internal enum class CropType(
         displayName = "葡萄",
         seedCost = 320,
         sellPrice = 920,
-        growMillis = 1_200_000L,
+        growMillis = 72_000_000L,
         frames = listOf(
             R.drawable.farm_grapes_0,
             R.drawable.farm_grapes_1,
@@ -114,7 +115,7 @@ internal enum class CropType(
         displayName = "菠萝",
         seedCost = 500,
         sellPrice = 1_500,
-        growMillis = 1_800_000L,
+        growMillis = 108_000_000L,
         frames = listOf(
             R.drawable.farm_pineapple_0,
             R.drawable.farm_pineapple_1,
@@ -129,7 +130,7 @@ internal enum class CropType(
         displayName = "向日葵",
         seedCost = 800,
         sellPrice = 2_600,
-        growMillis = 2_700_000L,
+        growMillis = 162_000_000L,
         frames = listOf(
             R.drawable.farm_sunflower_0,
             R.drawable.farm_sunflower_1,
@@ -211,6 +212,25 @@ internal data class FarmState(
         return copy(coins = coins + crop.sellPrice, harvests = harvests + 1, plots = updated)
     }
 
+    /**
+     * 一键播种：按地块顺序，把所有还空着、且金币够付的地块都种上 [crop]。
+     *
+     * 已有的作物不会被覆盖；金币不够时只种得下的那部分，剩下的保持空地。
+     */
+    fun plantAll(crop: CropType, now: Long): FarmState {
+        var budget = coins
+        var changed = false
+        val updated = plots.toMutableList()
+        updated.indices.forEach { index ->
+            if (updated[index].isEmpty && budget >= crop.seedCost) {
+                updated[index] = FarmPlot(crop = crop, plantedAt = now)
+                budget -= crop.seedCost
+                changed = true
+            }
+        }
+        return if (changed) copy(coins = budget, plots = updated) else this
+    }
+
     fun waterAll(now: Long): FarmState {
         var result = this
         plots.indices.forEach { index -> result = result.water(index, now) }
@@ -245,11 +265,28 @@ internal data class FarmState(
         )
     }
 
+    /**
+     * 破产保护：金币不够买最便宜的种子、而且整片农场都空着时，补到刚好能买一颗。
+     *
+     * 开垦会把金币花到刚好不够买种子的程度（比如 150 金币开垦后剩 0），
+     * 这时候如果没有作物可以等它成熟，农场就再也种不出东西了。
+     * 补一笔起步金币让挂机循环能继续，不会卡死。
+     */
+    fun starterGrantIfNeeded(): FarmState =
+        if (plots.isNotEmpty() && coins < MIN_SEED_COST && plots.all { it.isEmpty }) {
+            copy(coins = MIN_SEED_COST)
+        } else {
+            this
+        }
+
     fun reset(): FarmState = FarmState()
 
     companion object {
         const val MIN_GRID_SIZE = 3
         const val MAX_GRID_SIZE = 5
+
+        /** 最便宜的种子价格，也是破产保护补发的最低金币数。 */
+        val MIN_SEED_COST: Int = CropType.entries.minOf { it.seedCost }
 
         /** 初始农场的边长与地块数，保留这两个常量方便旧代码与测试引用。 */
         const val COLUMNS = MIN_GRID_SIZE
