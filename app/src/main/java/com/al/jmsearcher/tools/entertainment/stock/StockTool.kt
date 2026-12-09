@@ -108,6 +108,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import java.util.Calendar
 import java.util.Locale
@@ -118,6 +119,11 @@ private val UP_COLOR = Color(0xFFFF6B6B)
 private val DOWN_COLOR = Color(0xFF4ECB71)
 private val GOLD_COLOR = Color(0xFFFFC94D)
 private val MA10_COLOR = Color(0xFF9FB4FF)
+private val BOLL_UPPER_COLOR = Color(0xFFFFA94D)
+private val BOLL_LOWER_COLOR = Color(0xFF64B5F6)
+private val RSI_COLOR = Color(0xFFB39DDB)
+private val MACD_DIF_COLOR = Color(0xFFFFC94D)
+private val MACD_DEA_COLOR = Color(0xFF9FB4FF)
 
 /** 模拟股市的四个页面；行情与持仓分开，详情单独成页，避免全部堆在一屏。 */
 private enum class StockTab(val label: String, val icon: ImageVector) {
@@ -3254,6 +3260,10 @@ private fun AssetDetailCard(
             }
         }
 
+        val sentimentMinute = now / 60_000L
+        val sentiment = remember(asset, sentimentMinute) { asset.marketSentiment(now) }
+        sentiment?.let { SentimentCard(it) }
+
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -4141,9 +4151,18 @@ private enum class ChartMode(val label: String) {
     WEEK("周K"),
 }
 
+/** K 线下方可切换的技术指标。 */
+private enum class ChartIndicator(val label: String) {
+    MA("均线"),
+    BOLL("BOLL"),
+    RSI("RSI"),
+    MACD("MACD"),
+}
+
 @Composable
 private fun PriceChart(asset: StockAsset, now: Long, modifier: Modifier = Modifier) {
     var mode by remember(asset.id) { mutableStateOf(ChartMode.TIME) }
+    var indicator by remember(asset.id) { mutableStateOf(ChartIndicator.MA) }
     val minuteKey = now / 60_000L
     val bars = remember(asset, mode, minuteKey) {
         when (mode) {
@@ -4152,6 +4171,7 @@ private fun PriceChart(asset: StockAsset, now: Long, modifier: Modifier = Modifi
             ChartMode.TIME -> emptyList()
         }
     }
+    val analysis = remember(bars) { analyzeTechnicals(bars) }
     Column(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ChartMode.entries.forEach { item ->
@@ -4176,16 +4196,44 @@ private fun PriceChart(asset: StockAsset, now: Long, modifier: Modifier = Modifi
             Spacer(Modifier.weight(1f))
             if (mode != ChartMode.TIME) {
                 Text(
-                    text = "MA5",
+                    text = if (bars.isEmpty()) "暂无数据" else "共 ${bars.size} 根",
                     style = MaterialTheme.typography.labelSmall,
-                    color = GOLD_COLOR,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.width(6.dp))
+            }
+        }
+        if (mode != ChartMode.TIME) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = "MA10",
+                    text = "指标",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MA10_COLOR,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(Modifier.width(4.dp))
+                ChartIndicator.entries.forEach { item ->
+                    val selected = item == indicator
+                    TextButton(
+                        onClick = { indicator = item },
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
             }
         }
         when (mode) {
@@ -4197,20 +4245,62 @@ private fun PriceChart(asset: StockAsset, now: Long, modifier: Modifier = Modifi
                     .height(104.dp),
             )
 
-            ChartMode.DAY, ChartMode.WEEK -> CandleChart(
-                bars = bars,
-                label = if (mode == ChartMode.DAY) "日K · 40 个交易日" else "周K · 24 周",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(150.dp),
-            )
+            ChartMode.DAY, ChartMode.WEEK -> {
+                val hasSubPanel = indicator == ChartIndicator.RSI || indicator == ChartIndicator.MACD
+                CandleChart(
+                    bars = bars,
+                    analysis = analysis,
+                    indicator = indicator,
+                    label = if (mode == ChartMode.DAY) "日K · 40 个交易日" else "周K · 24 周",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (hasSubPanel) 132.dp else 150.dp),
+                )
+                if (hasSubPanel) {
+                    IndicatorPanel(
+                        analysis = analysis,
+                        indicator = indicator,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .height(58.dp),
+                    )
+                }
+                if (analysis.closes.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.padding(top = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .background(technicalVerdictColor(analysis.verdict), CircleShape),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = analysis.summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
+private fun technicalVerdictColor(verdict: String): Color = when (verdict) {
+    "偏多" -> UP_COLOR
+    "偏空" -> DOWN_COLOR
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
 private fun CandleChart(
     bars: List<DailyBar>,
+    analysis: TechnicalAnalysis,
+    indicator: ChartIndicator,
     label: String,
     modifier: Modifier = Modifier,
 ) {
@@ -4222,8 +4312,19 @@ private fun CandleChart(
                 .weight(1f),
         ) {
             if (bars.isEmpty()) return@Canvas
-            val minValue = bars.minOf { it.low }
-            val maxValue = bars.maxOf { it.high }
+            val bands = if (indicator == ChartIndicator.BOLL) {
+                analysis.boll.filterNotNull()
+            } else {
+                emptyList()
+            }
+            val minValue = minOf(
+                bars.minOf { it.low },
+                bands.minOfOrNull { it.lower } ?: Double.MAX_VALUE,
+            )
+            val maxValue = maxOf(
+                bars.maxOf { it.high },
+                bands.maxOfOrNull { it.upper } ?: -Double.MAX_VALUE,
+            )
             val span = (maxValue - minValue).coerceAtLeast(0.000001)
             val padding = size.height * 0.08f
             val usable = (size.height - padding * 2).coerceAtLeast(1f)
@@ -4249,8 +4350,18 @@ private fun CandleChart(
                     size = Size(bodyWidth, (bottom - top).coerceAtLeast(1f)),
                 )
             }
-            drawMovingAverage(bars, period = 5, color = GOLD_COLOR, slot = slot) { yOf(it) }
-            drawMovingAverage(bars, period = 10, color = MA10_COLOR, slot = slot) { yOf(it) }
+            when (indicator) {
+                ChartIndicator.MA -> {
+                    drawMovingAverage(bars, period = 5, color = GOLD_COLOR, slot = slot) {
+                        yOf(it)
+                    }
+                    drawMovingAverage(bars, period = 10, color = MA10_COLOR, slot = slot) {
+                        yOf(it)
+                    }
+                }
+                ChartIndicator.BOLL -> drawBollBands(analysis, slot) { yOf(it) }
+                ChartIndicator.RSI, ChartIndicator.MACD -> Unit
+            }
         }
         Spacer(Modifier.height(3.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -4292,6 +4403,326 @@ private fun DrawScope.drawMovingAverage(
     }
     drawPath(path = path, color = color, style = Stroke(width = 1.2.dp.toPx()))
 }
+
+private fun DrawScope.drawBollBands(
+    analysis: TechnicalAnalysis,
+    slot: Float,
+    yOf: (Double) -> Float,
+) {
+    fun drawLineAt(selector: (BollBand) -> Double, color: Color, width: Float) {
+        val path = Path()
+        var started = false
+        analysis.boll.forEachIndexed { index, band ->
+            if (band == null) return@forEachIndexed
+            val x = slot * index + slot / 2
+            val y = yOf(selector(band))
+            if (!started) {
+                path.moveTo(x, y)
+                started = true
+            } else {
+                path.lineTo(x, y)
+            }
+        }
+        if (started) {
+            drawPath(path = path, color = color, style = Stroke(width = width))
+        }
+    }
+    drawLineAt({ it.upper }, BOLL_UPPER_COLOR, 1.1.dp.toPx())
+    drawLineAt({ it.middle }, MA10_COLOR.copy(alpha = 0.75f), 1.dp.toPx())
+    drawLineAt({ it.lower }, BOLL_LOWER_COLOR, 1.1.dp.toPx())
+}
+
+@Composable
+private fun IndicatorPanel(
+    analysis: TechnicalAnalysis,
+    indicator: ChartIndicator,
+    modifier: Modifier = Modifier,
+) {
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when (indicator) {
+                ChartIndicator.RSI -> {
+                    Text(
+                        text = "RSI(14)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RSI_COLOR,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    val last = analysis.rsi.lastOrNull()
+                    Text(
+                        text = if (last == null) {
+                            "样本不足"
+                        } else {
+                            String.format(Locale.US, "%.1f", last)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = labelColor,
+                    )
+                }
+                ChartIndicator.MACD -> {
+                    Text(
+                        text = "MACD(12,26,9)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MACD_DIF_COLOR,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    val last = analysis.macd.lastOrNull()
+                    Text(
+                        text = if (last == null) {
+                            "样本不足"
+                        } else {
+                            "DIF ${formatMacdValue(last.dif)} · " +
+                                "DEA ${formatMacdValue(last.dea)}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = labelColor,
+                    )
+                }
+                else -> Unit
+            }
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(top = 3.dp),
+        ) {
+            if (indicator == ChartIndicator.RSI) {
+                val values = analysis.rsi
+                val firstIndex = values.indexOfFirst { it != null }
+                if (firstIndex < 0) return@Canvas
+                val slot = size.width / values.size
+                fun yOf(value: Double): Float =
+                    ((1.0 - value.coerceIn(0.0, 100.0) / 100.0) * size.height).toFloat()
+                listOf(30.0, 70.0).forEach { level ->
+                    drawLine(
+                        color = gridColor,
+                        start = Offset(0f, yOf(level)),
+                        end = Offset(size.width, yOf(level)),
+                        strokeWidth = 1f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)),
+                    )
+                }
+                val path = Path()
+                var started = false
+                values.forEachIndexed { index, value ->
+                    if (value == null) return@forEachIndexed
+                    val x = slot * index + slot / 2
+                    val y = yOf(value)
+                    if (!started) {
+                        path.moveTo(x, y)
+                        started = true
+                    } else {
+                        path.lineTo(x, y)
+                    }
+                }
+                if (started) {
+                    drawPath(
+                        path = path,
+                        color = RSI_COLOR,
+                        style = Stroke(width = 1.3.dp.toPx()),
+                    )
+                }
+            } else if (indicator == ChartIndicator.MACD) {
+                val points = analysis.macd.mapNotNull { it }
+                if (points.isEmpty()) return@Canvas
+                val allValues = points.flatMap { listOf(it.dif, it.dea, it.histogram) } + 0.0
+                val minValue = allValues.min()
+                val maxValue = allValues.max()
+                val span = (maxValue - minValue).coerceAtLeast(0.000001)
+                val slot = size.width / points.size
+                fun yOf(value: Double): Float =
+                    ((maxValue - value) / span * size.height).toFloat()
+                drawLine(
+                    color = gridColor,
+                    start = Offset(0f, yOf(0.0)),
+                    end = Offset(size.width, yOf(0.0)),
+                    strokeWidth = 1f,
+                )
+                val barWidth = (slot * 0.5f).coerceAtLeast(1f)
+                points.forEachIndexed { index, point ->
+                    val x = slot * index + slot / 2
+                    val zeroY = yOf(0.0)
+                    val valueY = yOf(point.histogram)
+                    drawRect(
+                        color = if (point.histogram >= 0) {
+                            UP_COLOR.copy(alpha = 0.65f)
+                        } else {
+                            DOWN_COLOR.copy(alpha = 0.65f)
+                        },
+                        topLeft = Offset(x - barWidth / 2, minOf(zeroY, valueY)),
+                        size = Size(barWidth, abs(valueY - zeroY).coerceAtLeast(0.8f)),
+                    )
+                }
+                listOf(
+                    MACD_DIF_COLOR to { point: MacdPoint -> point.dif },
+                    MACD_DEA_COLOR to { point: MacdPoint -> point.dea },
+                ).forEach { (color, selector) ->
+                    val path = Path()
+                    points.forEachIndexed { index, point ->
+                        val x = slot * index + slot / 2
+                        val y = yOf(selector(point))
+                        if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    drawPath(
+                        path = path,
+                        color = color,
+                        style = Stroke(width = 1.1.dp.toPx()),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 详情页的多空情绪卡：盘口、逐笔与均线三个维度的加权结果。 */
+@Composable
+private fun SentimentCard(sentiment: MarketSentiment) {
+    val toneColor = when (sentiment.label) {
+        "偏多" -> UP_COLOR
+        "偏空" -> DOWN_COLOR
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .background(toneColor.copy(alpha = 0.14f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = when (sentiment.label) {
+                            "偏多" -> Icons.Outlined.TrendingUp
+                            "偏空" -> Icons.Outlined.TrendingDown
+                            else -> Icons.Outlined.ShowChart
+                        },
+                        contentDescription = null,
+                        tint = toneColor,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Spacer(Modifier.width(9.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "市场情绪",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "盘口 · 逐笔 · 均线加权",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = sentiment.score.toString(),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = toneColor,
+                        )
+                        Text(
+                            text = "/100",
+                            modifier = Modifier.padding(bottom = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = sentiment.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = toneColor,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(trackColor),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth((sentiment.score / 100f).coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .background(toneColor.copy(alpha = 0.78f)),
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth()) {
+                SentimentStat(
+                    label = "盘口买盘",
+                    value = String.format(Locale.US, "%.0f%%", sentiment.bidRatio * 100),
+                    modifier = Modifier.weight(1f),
+                )
+                SentimentStat(
+                    label = "主动买入",
+                    value = String.format(Locale.US, "%.0f%%", sentiment.activeBuyRatio * 100),
+                    modifier = Modifier.weight(1f),
+                )
+                SentimentStat(
+                    label = "均线结构",
+                    value = sentiment.trendLabel,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                text = "仅根据当前模拟盘口与成交推算，不构成投资建议。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SentimentStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+/**
+ * MACD 的 DIF / DEA 数值：低价品种（如 4 元的 ETF）指标常在 ±0.01 内，
+ * 固定两位小数会全部显示成 0.00，因此小值多保留一位。
+ */
+private fun formatMacdValue(value: Double): String =
+    if (abs(value) < 0.1) {
+        String.format(Locale.US, "%.3f", value)
+    } else {
+        String.format(Locale.US, "%.2f", value)
+    }
 
 /** 把北京时间天数序号格式化成 MM-dd，用于 K 线的起止日期。 */
 private fun formatDayLabel(dayIndex: Long): String {
