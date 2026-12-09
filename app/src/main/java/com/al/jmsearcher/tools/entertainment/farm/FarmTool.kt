@@ -1,8 +1,10 @@
 package com.al.jmsearcher.tools.entertainment.farm
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -33,10 +35,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Grass
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MonetizationOn
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.ShoppingBasket
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.Yard
 import androidx.compose.material.icons.outlined.ZoomOutMap
 import androidx.compose.material3.AlertDialog
@@ -44,11 +57,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +92,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -85,8 +101,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -132,6 +151,7 @@ object FarmTool : Tool {
         var selectedCrop by remember { mutableStateOf(CropType.TURNIP) }
         var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
         var toastText by remember { mutableStateOf("") }
+        var toastKind by remember { mutableStateOf(ToastKind.INFO) }
         var toastVisible by remember { mutableStateOf(false) }
         var toastId by remember { mutableIntStateOf(0) }
         var showResetDialog by remember { mutableStateOf(false) }
@@ -156,20 +176,25 @@ object FarmTool : Tool {
             }
         }
 
-        fun showToast(text: String) {
+        fun showToast(text: String, kind: ToastKind = ToastKind.INFO) {
             toastText = text
+            toastKind = kind
             toastId++
             toastVisible = true
         }
 
-        fun commit(next: FarmState, toast: String? = null) {
+        fun commit(
+            next: FarmState,
+            toast: String? = null,
+            kind: ToastKind = ToastKind.SUCCESS,
+        ) {
             if (next == state) {
-                if (toast != null) showToast(toast)
+                if (toast != null) showToast(toast, kind)
                 return
             }
             state = next
             scope.launch { store.save(next) }
-            if (toast != null) showToast(toast)
+            if (toast != null) showToast(toast, kind)
         }
 
         val handlePlotClick: (Int) -> Unit = { index ->
@@ -179,10 +204,17 @@ object FarmTool : Tool {
                 when {
                     plot.isEmpty -> {
                         if (latest.coins < selectedCrop.seedCost) {
-                            showToast("金币不足：${selectedCrop.displayName}种子需要 ${selectedCrop.seedCost} 金币")
+                            showToast(
+                                "金币不足：${selectedCrop.displayName}种子需要 ${selectedCrop.seedCost} 金币",
+                                ToastKind.WARNING,
+                            )
                         } else {
+                            val next = latest.plant(index, selectedCrop, now)
+                            if (next != latest) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                             commit(
-                                latest.plant(index, selectedCrop, now),
+                                next,
                                 "种下${selectedCrop.displayName}，${formatGrowthTime(selectedCrop.growMillis)}后成熟",
                             )
                         }
@@ -198,13 +230,17 @@ object FarmTool : Tool {
                     }
 
                     !plot.watered -> {
-                        commit(
-                            latest.water(index, now),
-                            "浇水成功，成熟时间缩短 20%",
-                        )
+                        val next = latest.water(index, now)
+                        if (next != latest) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        commit(next, "浇水成功，成熟时间缩短 20%")
                     }
 
-                    else -> showToast("还要等 ${formatGrowthTime(plot.remainingMillis(now))}")
+                    else -> showToast(
+                        "还要等 ${formatGrowthTime(plot.remainingMillis(now))}",
+                        ToastKind.INFO,
+                    )
                 }
             }
         }
@@ -222,20 +258,36 @@ object FarmTool : Tool {
                     onPlotClick = handlePlotClick,
                     onWaterAll = {
                         val next = current.waterAll(now)
+                        if (next != current) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                         commit(
                             next,
                             if (next == current) "没有需要浇水的作物" else "已为全部作物浇水",
+                            if (next == current) ToastKind.INFO else ToastKind.SUCCESS,
                         )
                     },
                     onHarvestAll = {
                         val next = current.harvestAll(now)
+                        if (next != current) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
                         commit(
                             next,
                             if (next == current) "还没有成熟的作物" else "已收获全部成熟作物",
+                            if (next == current) ToastKind.INFO else ToastKind.SUCCESS,
                         )
                     },
                     onExpand = {
                         val next = current.expand()
+                        val kind = when {
+                            next != current -> ToastKind.SUCCESS
+                            current.isFullyExpanded -> ToastKind.INFO
+                            else -> ToastKind.WARNING
+                        }
+                        if (next != current) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
                         commit(
                             next,
                             when {
@@ -244,6 +296,7 @@ object FarmTool : Tool {
                                 current.isFullyExpanded -> "所有土地都已开垦"
                                 else -> "金币不足：开垦需要 ${current.expansionCost} 金币"
                             },
+                            kind,
                         )
                     },
                     onReset = { showResetDialog = true },
@@ -258,7 +311,7 @@ object FarmTool : Tool {
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
-                ToastPill(toastText)
+                ToastPill(text = toastText, kind = toastKind)
             }
         }
 
@@ -331,7 +384,7 @@ private fun FarmContent(
         )
         ExpansionPanel(state = state, onExpand = onExpand)
         Text(
-            text = "作物按真实时间生长，离开页面后仍在继续；双指缩放、拖动查看地块。" +
+            text = "作物按真实时间生长，离开页面后仍在继续。" +
                 "点击地块操作：空地播种，生长中浇水，成熟（金色边框）后收获。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -341,26 +394,33 @@ private fun FarmContent(
 
 @Composable
 private fun StatusCard(state: FarmState, onReset: () -> Unit) {
+    // 数字变化时滚动到新值，收获和大额播种更有反馈感。
+    val coins by animateIntAsState(targetValue = state.coins, label = "farm-coins")
+    val harvests by animateIntAsState(targetValue = state.harvests, label = "farm-harvests")
+    val outline = MaterialTheme.colorScheme.outlineVariant
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, outline),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StatBlock(
-                emoji = "🪙",
-                value = state.coins.toString(),
+                icon = Icons.Outlined.MonetizationOn,
+                iconTint = GOLD_COLOR,
+                value = coins.toString(),
                 label = "金币",
                 modifier = Modifier.weight(1f),
             )
+            VerticalDivider(modifier = Modifier.height(32.dp), color = outline)
             StatBlock(
-                emoji = "🧺",
-                value = state.harvests.toString(),
+                icon = Icons.Outlined.ShoppingBasket,
+                iconTint = MaterialTheme.colorScheme.primary,
+                value = harvests.toString(),
                 label = "收获次数",
                 modifier = Modifier.weight(1f),
             )
@@ -377,24 +437,40 @@ private fun StatusCard(state: FarmState, onReset: () -> Unit) {
 
 @Composable
 private fun StatBlock(
-    emoji: String,
+    icon: ImageVector,
+    iconTint: Color,
     value: String,
     label: String,
     modifier: Modifier = Modifier,
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text(text = emoji, fontSize = 22.sp)
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(iconTint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(17.dp),
+            )
+        }
         Spacer(Modifier.width(8.dp))
         Column {
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
         }
     }
@@ -407,6 +483,7 @@ private fun SeedPicker(
     onSelectCrop: (CropType) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val canAffordSelected = coins >= selectedCrop.seedCost
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -417,9 +494,17 @@ private fun SeedPicker(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "选中后点空地播种",
+                text = if (canAffordSelected) {
+                    "选中后点空地播种"
+                } else {
+                    "金币不足，先收获或换种子"
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (canAffordSelected) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.error
+                },
             )
         }
         Row(
@@ -445,48 +530,77 @@ private fun SeedChip(
     affordable: Boolean,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(16.dp)
-    val container = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
+    val shape = RoundedCornerShape(18.dp)
+    val container by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        label = "seed-container",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        label = "seed-border",
+    )
     Column(
         modifier = Modifier
-            .width(96.dp)
-            .alpha(if (affordable || selected) 1f else 0.55f)
+            .width(104.dp)
+            .alpha(if (affordable || selected) 1f else 0.6f)
             .clip(shape)
             .background(container)
             .border(BorderStroke(if (selected) 2.dp else 1.dp, borderColor), shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(
                 bitmap = ImageBitmap.imageResource(crop.matureFrame),
                 contentDescription = null,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(24.dp),
                 filterQuality = FilterQuality.None,
             )
-            Spacer(Modifier.width(6.dp))
-            Text(text = crop.displayName, style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = crop.displayName,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
         }
-        Text(
-            text = "🪙 ${crop.seedCost}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = "${crop.growMillis / 60_000L} 分钟成熟",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = "🪙", fontSize = 11.sp)
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = crop.seedCost.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (affordable) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.error
+                },
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Outlined.Schedule,
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = "${crop.growMillis / 60_000L} 分钟成熟",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -518,7 +632,8 @@ private fun IsometricFarm(
     var viewScale by remember { mutableFloatStateOf(MIN_FARM_VIEW_SCALE) }
     var viewOffset by remember { mutableStateOf(Offset.Zero) }
 
-    val boardTop = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+    val boardTop = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+    val boardMid = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.05f)
     val boardBottom = MaterialTheme.colorScheme.surfaceContainerLow
     val boardBorder = MaterialTheme.colorScheme.outlineVariant
     val shape = RoundedCornerShape(24.dp)
@@ -528,9 +643,22 @@ private fun IsometricFarm(
             .fillMaxWidth()
             .aspectRatio(FarmIsoLayout.ASPECT_RATIO)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(boardTop, boardBottom)))
+            .background(Brush.verticalGradient(listOf(boardTop, boardMid, boardBottom)))
             .border(BorderStroke(1.dp, boardBorder), shape),
     ) {
+        // 中央柔和的光晕，让立体地块像是被顶光打亮。
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
+        )
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -598,21 +726,62 @@ private fun IsometricFarm(
             }
         }
 
-        if (viewScale > MIN_FARM_VIEW_SCALE) {
-            IconButton(
-                onClick = {
-                    viewScale = MIN_FARM_VIEW_SCALE
-                    viewOffset = Offset.Zero
-                },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp),
+        // 手势提示常驻在空出来的左下角，新用户也能发现缩放和拖动。
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ZoomOutMap,
-                    contentDescription = "恢复原始视角",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    imageVector = Icons.Outlined.TouchApp,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
                 )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "双指缩放 · 拖动查看",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+
+        if (viewScale > MIN_FARM_VIEW_SCALE + 0.01f) {
+            val zoomLabel = "${(viewScale * 10).roundToInt() / 10f}×"
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable {
+                        viewScale = MIN_FARM_VIEW_SCALE
+                        viewOffset = Offset.Zero
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ZoomOutMap,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "$zoomLabel 复原",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
         }
     }
@@ -623,6 +792,9 @@ private const val MAX_FARM_VIEW_SCALE = 3f
 
 /** 用户指定的深色泥土基色。 */
 private val SOIL_COLOR = Color(0xFF260808)
+
+/** 金币、「可收获」和警告提示共用的暖金色。 */
+private val GOLD_COLOR = Color(0xFFFFC94D)
 
 /**
  * 农场画布手势：双指缩放、放大后单指拖动查看。
@@ -786,12 +958,12 @@ private fun DrawScope.drawIsometricFarm(
             mature -> {
                 drawPath(
                     topDiamond(centerX, centerY, halfWidth + 2f, halfHeight + 1f),
-                    color = Color(0xFFFFC94D).copy(alpha = 0.35f),
+                    color = GOLD_COLOR.copy(alpha = 0.35f),
                     style = Stroke(width = 3.dp.toPx()),
                 )
                 drawPath(
                     face,
-                    color = Color(0xFFFFC94D),
+                    color = GOLD_COLOR,
                     style = Stroke(width = 1.6.dp.toPx()),
                 )
             }
@@ -993,20 +1165,26 @@ private fun plotDescription(plot: FarmPlot, now: Long): String = when {
 
 @Composable
 private fun FarmLegend() {
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LegendItem(color = Color(0xFF7EDC7A), label = "生长进度")
         LegendItem(color = Color(0xFF7EDCFF), label = "已浇水")
-        LegendItem(color = Color(0xFFFFC94D), label = "可收获")
+        LegendItem(color = GOLD_COLOR, label = "可收获")
     }
 }
 
 @Composable
 private fun LegendItem(color: Color, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.12f))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box(
             modifier = Modifier
-                .size(8.dp)
-                .clip(RoundedCornerShape(50))
+                .size(6.dp)
+                .clip(CircleShape)
                 .background(color),
         )
         Spacer(Modifier.width(5.dp))
@@ -1014,6 +1192,7 @@ private fun LegendItem(color: Color, label: String) {
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
         )
     }
 }
@@ -1025,22 +1204,37 @@ private fun ActionRow(
     onWaterAll: () -> Unit,
     onHarvestAll: () -> Unit,
 ) {
-    val anyToWater = state.plots.any { it.crop != null && !it.watered && !it.isMature(now) }
-    val anyMature = state.plots.any { it.isMature(now) }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val toWater = state.plots.count { it.crop != null && !it.watered && !it.isMature(now) }
+    val mature = state.plots.count { it.isMature(now) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         OutlinedButton(
             onClick = onWaterAll,
-            enabled = anyToWater,
+            enabled = toWater > 0,
             modifier = Modifier.weight(1f),
         ) {
-            Text("全部浇水")
+            Icon(
+                imageVector = Icons.Outlined.WaterDrop,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(if (toWater > 0) "浇水 · $toWater" else "全部浇水")
         }
         Button(
             onClick = onHarvestAll,
-            enabled = anyMature,
+            enabled = mature > 0,
             modifier = Modifier.weight(1f),
         ) {
-            Text("全部收获")
+            Icon(
+                imageVector = Icons.Outlined.ShoppingBasket,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(if (mature > 0) "收获 · $mature" else "全部收获")
         }
     }
 }
@@ -1053,56 +1247,135 @@ private fun ExpansionPanel(
     val canExpand = !state.isFullyExpanded
     val nextSize = state.gridSize + 1
     val newPlotCount = nextSize * nextSize - state.gridSize * state.gridSize
+    val missing = (state.expansionCost - state.coins).coerceAtLeast(0)
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (canExpand) {
-                        "农场 ${state.gridSize}×${state.gridSize}"
-                    } else {
-                        "农场 ${state.gridSize}×${state.gridSize}（已全部开垦）"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    text = if (canExpand) {
-                        "花 ${state.expansionCost} 金币开垦 $newPlotCount 块新地"
-                    } else {
-                        "所有土地都已开垦"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Grass,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (canExpand) {
+                            "开垦土地 ${state.gridSize}×${state.gridSize} → $nextSize×$nextSize"
+                        } else {
+                            "农场 ${state.gridSize}×${state.gridSize} · 已全部开垦"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = if (canExpand) {
+                            "花 ${state.expansionCost} 金币，新增 $newPlotCount 块地"
+                        } else {
+                            "全部 ${state.plots.size} 块土地都能种作物了"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (canExpand) {
+                    Button(onClick = onExpand) {
+                        Text("开垦")
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "已完成",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.width(10.dp))
-            Button(onClick = onExpand, enabled = canExpand) {
-                Text(if (canExpand) "开垦 · 🪙 ${state.expansionCost}" else "已满级")
+
+            if (canExpand) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LinearProgressIndicator(
+                        progress = {
+                            (state.coins.toFloat() / state.expansionCost).coerceIn(0f, 1f)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = MaterialTheme.colorScheme.tertiary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = if (missing > 0) "还差 $missing" else "金币已够",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (missing > 0) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        },
+                    )
+                }
             }
         }
     }
 }
 
+/** 提示类型，决定图标和强调色。 */
+private enum class ToastKind { SUCCESS, INFO, WARNING }
+
 @Composable
-private fun ToastPill(text: String) {
+private fun ToastPill(text: String, kind: ToastKind) {
+    val (icon, tint) = when (kind) {
+        ToastKind.SUCCESS -> Icons.Outlined.CheckCircle to Color(0xFF6FE38C)
+        ToastKind.INFO -> Icons.Outlined.Info to Color(0xFF7EDCFF)
+        ToastKind.WARNING -> Icons.Outlined.ErrorOutline to GOLD_COLOR
+    }
     Surface(
         shape = RoundedCornerShape(50),
-        color = Color.Black.copy(alpha = 0.8f),
+        color = Color.Black.copy(alpha = 0.92f),
         contentColor = Color.White,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
         shadowElevation = 8.dp,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     ) {
-        Text(
-            text = text,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.labelMedium,
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(text = text, style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
