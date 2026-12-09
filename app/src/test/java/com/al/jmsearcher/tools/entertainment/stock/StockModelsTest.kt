@@ -565,6 +565,124 @@ class StockModelsTest {
     }
 
     @Test
+    fun `大额限价买入按盘口深度分批成交并保留剩余委托`() {
+        val book = asset.orderBook(TEST_NOW)!!
+        val depth = book.asks.sumOf { it.quantity }
+        val quantity = depth + 50
+        val limitPrice = asset.priceAt(TEST_NOW) + 5.0
+        val frozen = asset.buyCost(quantity, limitPrice)
+        val settlement = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = quantity,
+                    limitPrice = limitPrice,
+                    frozenCoins = frozen,
+                ),
+            ),
+        ).matchOrders(TEST_NOW)
+
+        val fill = settlement.fills.single()
+        assertEquals("只能吃下当前五档的挂单量", depth, fill.quantity)
+        assertEquals(50, fill.remaining)
+        assertEquals(depth, settlement.state.quantity(asset))
+        assertTrue("成交价不应高于委托价", fill.price <= limitPrice + 1e-9)
+
+        val rest = settlement.state.orders.single()
+        assertEquals(50, rest.quantity)
+        assertEquals(TEST_NOW, rest.lastFillAt)
+        val frozenUsed = (frozen.toDouble() * depth / quantity).roundToInt()
+        assertEquals(frozen - frozenUsed, rest.frozenCoins)
+    }
+
+    @Test
+    fun `同一份盘口快照不会重复吃单等到下一份快照再成交`() {
+        val book = asset.orderBook(TEST_NOW)!!
+        val depth = book.asks.sumOf { it.quantity }
+        val quantity = depth + 50
+        val limitPrice = maxOf(
+            asset.priceAt(TEST_NOW),
+            asset.priceAt(TEST_NOW + 5 * MINUTE),
+        ) + 5.0
+        val frozen = asset.buyCost(quantity, limitPrice)
+        val first = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = quantity,
+                    limitPrice = limitPrice,
+                    frozenCoins = frozen,
+                ),
+            ),
+        ).matchOrders(TEST_NOW)
+        assertEquals(50, first.state.orders.single().quantity)
+
+        // 同一份 5 分钟快照里的挂单已经被吃过，不能重复成交。
+        val sameSlot = first.state.matchOrders(TEST_NOW + MINUTE)
+        assertTrue(sameSlot.fills.isEmpty())
+        assertEquals(50, sameSlot.state.orders.single().quantity)
+
+        // 进入下一份快照后，剩余委托继续吃新挂出来的单。
+        val nextSlot = first.state.matchOrders(TEST_NOW + 5 * MINUTE)
+        assertFalse(nextSlot.fills.isEmpty())
+        assertTrue(nextSlot.state.orders.isEmpty())
+        assertEquals(quantity, nextSlot.state.quantity(asset))
+    }
+
+    @Test
+    fun `部分成交后到期只退回剩余冻结资金`() {
+        val book = asset.orderBook(TEST_NOW)!!
+        val depth = book.asks.sumOf { it.quantity }
+        val quantity = depth + 50
+        val limitPrice = asset.priceAt(TEST_NOW) + 5.0
+        val frozen = asset.buyCost(quantity, limitPrice)
+        val first = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = quantity,
+                    limitPrice = limitPrice,
+                    frozenCoins = frozen,
+                ),
+            ),
+        ).matchOrders(TEST_NOW)
+        val rest = first.state.orders.single()
+
+        val expired = first.state.matchOrders(dayAt(0, 15, 30))
+        assertTrue(expired.fills.isEmpty())
+        assertEquals(1, expired.expired.size)
+        assertTrue(expired.state.orders.isEmpty())
+        assertEquals(rest.frozenCoins, expired.cashDelta)
+    }
+
+    @Test
+    fun `大额限价卖出按买盘深度分批成交`() {
+        val book = asset.orderBook(TEST_NOW)!!
+        val depth = book.bids.sumOf { it.quantity }
+        val held = depth + 1_000
+        val settlement = StockState(
+            holdings = mapOf(
+                asset.id to StockHolding(
+                    assetId = asset.id,
+                    quantity = held,
+                    avgPrice = 18.0,
+                    boughtDay = TEST_NOW - DAY_MILLIS,
+                    openedDay = TEST_NOW - DAY_MILLIS,
+                ),
+            ),
+            orders = listOf(
+                order(isBuy = false, quantity = depth + 100, limitPrice = 0.01),
+            ),
+        ).matchOrders(TEST_NOW)
+
+        val fill = settlement.fills.single()
+        assertEquals(depth, fill.quantity)
+        assertEquals(100, fill.remaining)
+        assertEquals(held - depth, settlement.state.quantity(asset))
+        assertEquals(100, settlement.state.orders.single().quantity)
+    }
+
+    @Test
     fun `限价委托有效期按交易日收盘计算`() {
         assertEquals(dayAt(0, 15, 0), StockMarket.CN.orderValidUntil(TEST_NOW))
         assertEquals(dayAt(1, 15, 0), StockMarket.CN.orderValidUntil(dayAt(0, 16, 0)))

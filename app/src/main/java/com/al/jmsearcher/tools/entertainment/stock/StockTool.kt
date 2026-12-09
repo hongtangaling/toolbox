@@ -197,7 +197,12 @@ object StockTool : Tool {
             settlement.fills.forEach { fill ->
                 val asset = StockAsset.fromId(fill.assetId) ?: return@forEach
                 fillParts += "${if (fill.isBuy) "买入" else "卖出"} ${asset.displayName} " +
-                    "${fill.quantity}${asset.unit}@${asset.priceText(fill.price)}"
+                    "${fill.quantity}${asset.unit}@${asset.priceText(fill.price)}" +
+                    if (fill.remaining > 0) {
+                        "（盘口深度不足，剩 ${fill.remaining}${asset.unit}继续排队）"
+                    } else {
+                        ""
+                    }
             }
             val text = buildString {
                 if (fillParts.isNotEmpty()) {
@@ -2708,7 +2713,8 @@ private fun OrdersSection(
                                 "冻结 ${formatCoins(order.frozenCoins)} 金币"
                             } else {
                                 "占用 ${order.quantity}${asset.unit} 可卖数量"
-                            }) + " · 有效至 ${formatOrderDeadline(order.validUntil)}",
+                            }) + " · 有效至 ${formatOrderDeadline(order.validUntil)}" +
+                                if (order.lastFillAt > 0L) " · 已部分成交，剩余继续排队" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

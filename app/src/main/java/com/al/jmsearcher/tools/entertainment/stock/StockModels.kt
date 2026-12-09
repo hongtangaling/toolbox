@@ -1067,7 +1067,7 @@ internal enum class StockAsset(
         val prevClose = previousClosePrice(now)
         val lower = if (dailyLimit > 0.0) prevClose * (1.0 - dailyLimit) else 0.0
         val upper = if (dailyLimit > 0.0) prevClose * (1.0 + dailyLimit) else Double.MAX_VALUE
-        val slot = bookTime / (5 * MINUTE_MILLIS)
+        val slot = bookTime / ORDER_BOOK_REFRESH_MILLIS
         val seed = id.hashCode()
         // 每档的基准挂单量；价格越低、杠杆越高，盘口单位数量越少。
         val baseLot = when {
@@ -1574,6 +1574,8 @@ internal data class StockOrder(
     val validUntil: Long,
     /** 买入委托已经冻结的金币；卖出委托为 0。 */
     val frozenCoins: Int = 0,
+    /** 上一次部分成交的时点；用于避免同一份盘口快照被重复吃单。 */
+    val lastFillAt: Long = 0L,
 )
 
 /** 一笔挂单成交的摘要，用于界面提示。 */
@@ -1583,6 +1585,8 @@ internal data class OrderFill(
     val quantity: Int,
     val price: Double,
     val timeMillis: Long,
+    /** 成交后仍未成交的数量；0 表示整笔成交。 */
+    val remaining: Int = 0,
 )
 
 /** 撮合结果：[state] 已移除成交/过期委托，[cashDelta] 是应退回或到账的金币。 */
@@ -1596,13 +1600,6 @@ internal data class OrderSettlement(
         get() = fills.isNotEmpty() || expired.isNotEmpty()
 }
 
-/**
- * 限价单在 [time] 的最优可成交价。
- *
- * 买入看卖盘：只要卖一及更深的档位中有价格不高于委托价的挂单，就按
- * 其中最优先的一档成交（价格改善）；卖出对称地看买盘。盘口某一侧因
- * 涨跌停被清空时没有对手盘，委托继续等待。
- */
 /** 强制卖出取买一；没有盘口时退回现价。 */
 private fun StockAsset.forceSellPrice(now: Long): Double =
     orderBook(now)?.bids?.firstOrNull { it.quantity > 0 }?.price ?: priceAt(now)
@@ -1611,24 +1608,54 @@ private fun StockAsset.forceSellPrice(now: Long): Double =
 private fun StockAsset.forceCoverPrice(now: Long): Double =
     orderBook(now)?.asks?.firstOrNull { it.quantity > 0 }?.price ?: priceAt(now)
 
-private fun StockAsset.limitFillPrice(
+/** 盘口快照的时间槽；同一槽内各档挂单量不变。 */
+private fun StockAsset.bookSlot(time: Long): Long =
+    marketState(time).effectiveTime / ORDER_BOOK_REFRESH_MILLIS
+
+/**
+ * 限价单在当前盘口能成交的数量与加权均价。
+ *
+ * 买入只看价格不高于委托价的卖盘档位，卖出对称地看买盘；能成交多少
+ * 取决于这些档位的挂单量，因此大单会分批成交，剩下的继续排队。没有
+ * 盘口的品种按现价判断是否达到委托价，一次成交全部数量。
+ */
+private fun StockAsset.limitQuote(
     isBuy: Boolean,
     limitPrice: Double,
+    quantity: Int,
     time: Long,
-): Double? {
+): MarketQuote? {
+    if (quantity <= 0) return null
+    val reference = priceAt(time)
     val book = orderBook(time)
     if (book == null) {
-        val price = priceAt(time)
-        return if (if (isBuy) price <= limitPrice else price >= limitPrice) price else null
+        val reachable = if (isBuy) {
+            reference <= limitPrice + 1e-9
+        } else {
+            reference >= limitPrice - 1e-9
+        }
+        return if (reachable) MarketQuote(reference, quantity, reference) else null
     }
-    val levels = if (isBuy) book.asks else book.bids
-    return levels.firstOrNull { level ->
+    val levels = (if (isBuy) book.asks else book.bids).filter { level ->
         level.quantity > 0 && if (isBuy) {
             level.price <= limitPrice + 1e-9
         } else {
             level.price >= limitPrice - 1e-9
         }
-    }?.price
+    }
+    var remaining = quantity
+    var notional = 0.0
+    var filled = 0
+    levels.forEach { level ->
+        if (remaining <= 0) return@forEach
+        val take = minOf(remaining, level.quantity)
+        notional += level.price * take
+        filled += take
+        remaining -= take
+    }
+    if (filled <= 0) return null
+    val average = (notional / filled / tickSize).roundToInt() * tickSize
+    return MarketQuote(average, filled, reference)
 }
 
 private fun StockOrder.findFill(
@@ -1636,20 +1663,27 @@ private fun StockOrder.findFill(
     now: Long,
     backfill: Boolean,
 ): OrderFill? {
+    val lastSlot = if (lastFillAt > 0L) asset.bookSlot(lastFillAt) else Long.MIN_VALUE
     if (!backfill) {
         val market = asset.marketState(now)
         if (!market.isOpen) return null
-        val price = asset.limitFillPrice(isBuy, limitPrice, now) ?: return null
-        return OrderFill(assetId, isBuy, quantity, price, now)
+        // 同一份盘口快照已经成交过，等下一份快照再继续吃单。
+        if (lastFillAt > 0L && asset.bookSlot(now) <= lastSlot) return null
+        val quote = asset.limitQuote(isBuy, limitPrice, quantity, now) ?: return null
+        return OrderFill(assetId, isBuy, quote.quantity, quote.price, now)
     }
     val end = minOf(now, validUntil)
-    var time = placedAt + MINUTE_MILLIS
+    var time = maxOf(placedAt, lastFillAt) + MINUTE_MILLIS
     while (time <= end) {
+        if (lastFillAt > 0L && asset.bookSlot(time) <= lastSlot) {
+            time += MINUTE_MILLIS
+            continue
+        }
         val market = asset.marketState(time)
         if (market.isOpen) {
-            val price = asset.limitFillPrice(isBuy, limitPrice, time)
-            if (price != null) {
-                return OrderFill(assetId, isBuy, quantity, price, time)
+            val quote = asset.limitQuote(isBuy, limitPrice, quantity, time)
+            if (quote != null) {
+                return OrderFill(assetId, isBuy, quote.quantity, quote.price, time)
             }
             time += MINUTE_MILLIS
         } else if (market.isHalted) {
@@ -1862,24 +1896,35 @@ internal data class StockState(
                 }
                 return@forEach
             }
+            // 只按当前盘口实际能吃下的数量成交，剩余部分留在委托里继续排队。
             val result = if (order.isBuy) {
-                state.buy(asset, order.quantity, fill.price, Int.MAX_VALUE, fill.timeMillis)
+                state.buy(asset, fill.quantity, fill.price, Int.MAX_VALUE, fill.timeMillis)
             } else {
-                state.sell(asset, order.quantity, fill.price, fill.timeMillis)
+                state.sell(asset, fill.quantity, fill.price, fill.timeMillis)
             }
             if (!result.executed) {
                 remaining += order
                 return@forEach
             }
-            cashDelta += if (order.isBuy) {
-                // 冻结金额按委托价计算，实际成交更便宜时把差额退回。
-                (order.frozenCoins + result.coinDelta).coerceAtLeast(0)
+            // 盘口深度不足或 T+1 限制时只成交一部分，剩下的继续排队。
+            val unfilled = order.quantity - result.quantity
+            val frozenUsed = if (unfilled > 0) {
+                (order.frozenCoins.toDouble() * result.quantity / order.quantity)
+                    .roundToInt()
+                    .coerceIn(0, order.frozenCoins)
             } else {
-                result.coinDelta
+                order.frozenCoins
+            }
+            cashDelta += frozenUsed + result.coinDelta
+            if (unfilled > 0) {
+                remaining += order.copy(
+                    quantity = unfilled,
+                    frozenCoins = order.frozenCoins - frozenUsed,
+                    lastFillAt = fill.timeMillis,
+                )
             }
             state = result.state
-            // 卖出可能因 T+1 解锁时点或被其他委托占用而少于委托数量。
-            fills += fill.copy(quantity = result.quantity)
+            fills += fill.copy(quantity = result.quantity, remaining = unfilled)
         }
         return OrderSettlement(
             state = state.copy(orders = remaining),
@@ -2464,7 +2509,10 @@ internal data class StockState(
 /** 一天的毫秒数，用于交易时段计算。 */
 internal const val DAY_MILLIS = 86_400_000L
 
-private const val MINUTE_MILLIS = 60_000L
+internal const val MINUTE_MILLIS = 60_000L
+
+/** 五档盘口快照的刷新周期；同一份快照只能被同一笔委托吃一次。 */
+private const val ORDER_BOOK_REFRESH_MILLIS = 5 * MINUTE_MILLIS
 private const val BEIJING_OFFSET_MILLIS = 8 * 3_600_000L
 
 /** 佣金比例：0.1%，最低 1 金币，和券商的最低佣金一致。 */
