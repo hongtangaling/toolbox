@@ -501,6 +501,11 @@ object StockTool : Tool {
                                 "集合竞价中，开盘后才能市价成交，可先挂限价单",
                                 ToastKind.WARNING,
                             )
+                            selectedAsset.marketState(now).isClosingAuction -> showToast(
+                                "收盘集合竞价中，${formatClock(selectedAsset.marketState(now).dayEnd)} " +
+                                    "才能成交，可先挂限价单",
+                                ToastKind.WARNING,
+                            )
                             selectedAsset.marketState(now).isHalted -> showToast(
                                 "临时停牌中，${selectedAsset.marketState(now).detail}后才能成交，" +
                                     "可先挂限价单",
@@ -544,6 +549,11 @@ object StockTool : Tool {
                         when {
                             selectedAsset.marketState(now).isAuction -> showToast(
                                 "集合竞价中，开盘后才能市价卖出，可先挂限价单",
+                                ToastKind.WARNING,
+                            )
+                            selectedAsset.marketState(now).isClosingAuction -> showToast(
+                                "收盘集合竞价中，${formatClock(selectedAsset.marketState(now).dayEnd)} " +
+                                    "才能成交，可先挂限价单",
                                 ToastKind.WARNING,
                             )
                             selectedAsset.marketState(now).isHalted -> showToast(
@@ -601,6 +611,8 @@ object StockTool : Tool {
                             ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
                         if (selectedAsset.marketState(now).isAuction) {
                             showToast("集合竞价中，开盘后才能融资买入", ToastKind.WARNING)
+                        } else if (selectedAsset.marketState(now).isClosingAuction) {
+                            showToast("收盘集合竞价中，收盘后才能融资买入", ToastKind.WARNING)
                         } else if (selectedAsset.marketState(now).isHalted) {
                             showToast(
                                 "临时停牌中，${selectedAsset.marketState(now).detail}后才能融资买入",
@@ -626,6 +638,8 @@ object StockTool : Tool {
                             ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
                         if (selectedAsset.marketState(now).isAuction) {
                             showToast("集合竞价中，开盘后才能融券卖出", ToastKind.WARNING)
+                        } else if (selectedAsset.marketState(now).isClosingAuction) {
+                            showToast("收盘集合竞价中，收盘后才能融券卖出", ToastKind.WARNING)
                         } else if (selectedAsset.marketState(now).isHalted) {
                             showToast(
                                 "临时停牌中，${selectedAsset.marketState(now).detail}后才能融券卖出",
@@ -649,6 +663,8 @@ object StockTool : Tool {
                     onRequestCoverShort = { asset ->
                         if (asset.marketState(now).isAuction) {
                             showToast("集合竞价中，开盘后才能买券还券", ToastKind.WARNING)
+                        } else if (asset.marketState(now).isClosingAuction) {
+                            showToast("收盘集合竞价中，收盘后才能买券还券", ToastKind.WARNING)
                         } else if (asset.marketState(now).isHalted) {
                             showToast(
                                 "临时停牌中，${asset.marketState(now).detail}后才能买券还券",
@@ -1392,7 +1408,8 @@ private fun AssetDetailCard(
     val compactPadding = PaddingValues(horizontal = 4.dp)
     val phaseColor = when (marketState.phase) {
         MarketPhase.OPEN -> DOWN_COLOR
-        MarketPhase.AUCTION, MarketPhase.HALTED, MarketPhase.LUNCH -> GOLD_COLOR
+        MarketPhase.AUCTION, MarketPhase.CLOSING_AUCTION, MarketPhase.HALTED,
+        MarketPhase.LUNCH -> GOLD_COLOR
         MarketPhase.CLOSED, MarketPhase.WEEKEND, MarketPhase.HOLIDAY ->
             MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -1542,6 +1559,12 @@ private fun AssetDetailCard(
                     marketState.isAuction -> Text(
                         text = "集合竞价中，${formatClock(marketState.dayStart)} 开盘后按盘口撮合，" +
                             "期间可以先挂限价单",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GOLD_COLOR.copy(alpha = 0.9f),
+                    )
+                    marketState.isClosingAuction -> Text(
+                        text = "收盘集合竞价中，${formatClock(marketState.dayEnd)} 按盘口一次性撮合，" +
+                            "期间可继续挂限价单",
                         style = MaterialTheme.typography.labelSmall,
                         color = GOLD_COLOR.copy(alpha = 0.9f),
                     )

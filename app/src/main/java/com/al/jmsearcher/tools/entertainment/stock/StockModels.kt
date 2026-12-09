@@ -41,6 +41,7 @@ internal data class MarketSession(
 /** 交易时段状态；休市时价格停在最近一次收盘价。 */
 internal enum class MarketPhase(val label: String) {
     AUCTION("集合竞价"),
+    CLOSING_AUCTION("收盘集合竞价"),
     OPEN("交易中"),
     HALTED("临时停牌"),
     LUNCH("午间休市"),
@@ -61,12 +62,15 @@ internal enum class StockMarket(
     private val sessions: List<MarketSession>,
     /** 开盘前集合竞价的分钟数；美股与外汇没有集合竞价。 */
     private val auctionMinutes: Int = 0,
+    /** 收盘集合竞价的分钟数；期间只接受限价单，收盘时一次性撮合。 */
+    private val closingAuctionMinutes: Int = 0,
 ) {
     CN(
         label = "A股",
         scheduleText = "周一至周五 09:30–11:30、13:00–15:00",
         sessions = listOf(MarketSession(570, 120), MarketSession(780, 120)),
         auctionMinutes = 15,
+        closingAuctionMinutes = 3,
     ),
     HK(
         label = "港股",
@@ -85,6 +89,9 @@ internal enum class StockMarket(
         sessions = listOf(MarketSession(360, 1_440)),
     ),
     ;
+
+    /** 该市场是否有收盘集合竞价。 */
+    val hasClosingAuction: Boolean get() = closingAuctionMinutes > 0
 
     /** 计算 [now] 时刻的市场状态、最近收盘时间与下一开盘时间。 */
     fun statusAt(now: Long): MarketState {
@@ -110,6 +117,11 @@ internal enum class StockMarket(
         val auctionStart = todayOpen?.minus(auctionMinutes * MINUTE_MILLIS)
         val auction = current == null && todayOpen != null && auctionStart != null &&
             now >= auctionStart && now < todayOpen
+        // 收盘集合竞价：最后一段交易时段的末尾几分钟只挂单、不连续撮合。
+        val todayLastEnd = todaySessions.lastOrNull()?.end
+        val closingStart = todayLastEnd?.minus(closingAuctionMinutes * MINUTE_MILLIS)
+        val closingAuction = closingAuctionMinutes > 0 && current != null &&
+            closingStart != null && now >= closingStart && now < todayLastEnd
 
         val latestDay = beijingDayIndex(latest.start)
         val daySessions = all.filter { beijingDayIndex(it.start) == latestDay }
@@ -138,6 +150,7 @@ internal enum class StockMarket(
             todaySessions.any { it.start > now }
 
         val phase = when {
+            closingAuction -> MarketPhase.CLOSING_AUCTION
             current != null -> MarketPhase.OPEN
             auction -> MarketPhase.AUCTION
             lunch -> MarketPhase.LUNCH
@@ -147,6 +160,7 @@ internal enum class StockMarket(
         }
         val detail = when (phase) {
             MarketPhase.AUCTION -> "${formatClock(nextOpen)} 开盘"
+            MarketPhase.CLOSING_AUCTION -> "${formatClock(dayEnd)} 收盘撮合"
             MarketPhase.OPEN -> "距收盘 ${formatCountdown(dayEnd - now)}"
             MarketPhase.HALTED -> "临时停牌"
             MarketPhase.LUNCH -> "${formatClock(nextOpen)} 恢复交易"
@@ -365,6 +379,8 @@ internal data class MarketState(
     val isOpen: Boolean get() = phase == MarketPhase.OPEN
 
     val isAuction: Boolean get() = phase == MarketPhase.AUCTION
+
+    val isClosingAuction: Boolean get() = phase == MarketPhase.CLOSING_AUCTION
 
     val isHalted: Boolean get() = phase == MarketPhase.HALTED
 }
@@ -1666,24 +1682,37 @@ private fun StockOrder.findFill(
     val lastSlot = if (lastFillAt > 0L) asset.bookSlot(lastFillAt) else Long.MIN_VALUE
     if (!backfill) {
         val market = asset.marketState(now)
-        if (!market.isOpen) return null
+        // 连续竞价按当前时刻撮合；收盘集合竞价统一按收盘价撮合。
+        val matchTime = when {
+            market.isOpen -> now
+            market.isClosingAuction -> market.dayEnd
+            else -> return null
+        }
         // 同一份盘口快照已经成交过，等下一份快照再继续吃单。
-        if (lastFillAt > 0L && asset.bookSlot(now) <= lastSlot) return null
-        val quote = asset.limitQuote(isBuy, limitPrice, quantity, now) ?: return null
-        return OrderFill(assetId, isBuy, quote.quantity, quote.price, now)
+        if (lastFillAt > 0L && asset.bookSlot(matchTime) <= lastSlot) return null
+        val quote = asset.limitQuote(isBuy, limitPrice, quantity, matchTime) ?: return null
+        return OrderFill(assetId, isBuy, quote.quantity, quote.price, matchTime)
     }
     val end = minOf(now, validUntil)
     var time = maxOf(placedAt, lastFillAt) + MINUTE_MILLIS
     while (time <= end) {
-        if (lastFillAt > 0L && asset.bookSlot(time) <= lastSlot) {
-            time += MINUTE_MILLIS
-            continue
-        }
         val market = asset.marketState(time)
-        if (market.isOpen) {
-            val quote = asset.limitQuote(isBuy, limitPrice, quantity, time)
+        val matchTime = when {
+            market.isOpen -> time
+            // 收盘集合竞价期间每分钟都映射到收盘价，同一份快照只撮合一次。
+            market.isClosingAuction -> market.dayEnd
+            time == market.dayEnd && asset.exchange.hasClosingAuction &&
+                !market.isHalted -> time
+            else -> null
+        }
+        if (matchTime != null) {
+            if (lastFillAt > 0L && asset.bookSlot(matchTime) <= lastSlot) {
+                time += MINUTE_MILLIS
+                continue
+            }
+            val quote = asset.limitQuote(isBuy, limitPrice, quantity, matchTime)
             if (quote != null) {
-                return OrderFill(assetId, isBuy, quote.quantity, quote.price, time)
+                return OrderFill(assetId, isBuy, quote.quantity, quote.price, matchTime)
             }
             time += MINUTE_MILLIS
         } else if (market.isHalted) {

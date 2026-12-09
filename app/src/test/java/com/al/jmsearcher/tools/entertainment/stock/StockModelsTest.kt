@@ -1206,6 +1206,63 @@ class StockModelsTest {
     }
 
     @Test
+    fun `收盘集合竞价期间不连续撮合且收盘统一成交`() {
+        val cn = StockMarket.CN
+        val close = dayAt(0, 15, 0)
+        val auctionStart = dayAt(0, 14, 57)
+
+        assertEquals(MarketPhase.OPEN, cn.statusAt(auctionStart - MINUTE).phase)
+        val auction = cn.statusAt(auctionStart)
+        assertEquals(MarketPhase.CLOSING_AUCTION, auction.phase)
+        assertFalse(auction.isOpen)
+        assertTrue(auction.isClosingAuction)
+        assertEquals("15:00 收盘撮合", auction.detail)
+        assertEquals(MarketPhase.CLOSED, cn.statusAt(close).phase)
+        assertTrue(cn.hasClosingAuction)
+        assertFalse(StockMarket.HK.hasClosingAuction)
+        assertFalse(StockMarket.US.hasClosingAuction)
+
+        val limitPrice = asset.priceAt(close) + 5.0
+        val pending = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = 1,
+                    limitPrice = limitPrice,
+                    placedAt = dayAt(0, 14, 0),
+                ),
+            ),
+        )
+        val settled = pending.matchOrders(auctionStart + MINUTE)
+        val fill = settled.fills.single()
+        assertEquals("收盘竞价统一按 15:00 收盘价撮合", close, fill.timeMillis)
+        assertEquals(asset.orderBook(close)!!.bestAsk, fill.price, 0.0)
+        assertTrue(settled.state.orders.isEmpty())
+        assertEquals(1, settled.state.quantity(asset))
+    }
+
+    @Test
+    fun `补算离开期间在收盘竞价挂的单按收盘价成交`() {
+        val close = dayAt(0, 15, 0)
+        val pending = StockState(
+            orders = listOf(
+                order(
+                    isBuy = true,
+                    quantity = 1,
+                    limitPrice = asset.priceAt(close) + 5.0,
+                    placedAt = dayAt(0, 14, 58),
+                    validUntil = close,
+                ),
+            ),
+        )
+        val settled = pending.matchOrders(dayAt(0, 16, 0), backfill = true)
+        val fill = settled.fills.single()
+        assertEquals(close, fill.timeMillis)
+        assertEquals(asset.orderBook(close)!!.bestAsk, fill.price, 0.0)
+        assertTrue(settled.state.orders.isEmpty())
+    }
+
+    @Test
     fun `逐笔成交按时间倒序且方向跟随价格`() {
         val ticks = asset.recentTicks(TEST_NOW, count = 10)
         assertEquals(10, ticks.size)
