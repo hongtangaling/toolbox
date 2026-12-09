@@ -1,5 +1,6 @@
 package com.al.jmsearcher.tools.entertainment.stock
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,12 +30,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.TrendingDown
 import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material3.AlertDialog
@@ -44,6 +47,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -57,6 +62,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +76,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -99,6 +106,14 @@ private val UP_COLOR = Color(0xFFFF6B6B)
 private val DOWN_COLOR = Color(0xFF4ECB71)
 private val GOLD_COLOR = Color(0xFFFFC94D)
 private val MA10_COLOR = Color(0xFF9FB4FF)
+
+/** 模拟股市的四个页面；行情与持仓分开，详情单独成页，避免全部堆在一屏。 */
+private enum class StockTab(val label: String, val icon: ImageVector) {
+    MARKET("行情", Icons.Outlined.TableChart),
+    DETAIL("详情", Icons.Outlined.ShowChart),
+    POSITIONS("持仓", Icons.Outlined.AccountBalance),
+    NEWS("资讯", Icons.Outlined.Newspaper),
+}
 
 /**
  * 模拟股市：用农场金币体验股票、基金、转债与期货。
@@ -151,6 +166,9 @@ object StockTool : Tool {
         var showReset by remember { mutableStateOf(false) }
         var convertTarget by remember { mutableStateOf<StockAsset?>(null) }
         var putTarget by remember { mutableStateOf<StockAsset?>(null) }
+        var stockTabName by rememberSaveable { mutableStateOf(StockTab.MARKET.name) }
+        val stockTab = StockTab.entries.firstOrNull { it.name == stockTabName }
+            ?: StockTab.MARKET
         var lastEquityMinute by remember { mutableLongStateOf(0L) }
         // 存档写入串行化：撮合、撤单和手动交易可能在同一秒内先后发生。
         val stockMutex = remember { Mutex() }
@@ -846,7 +864,13 @@ object StockTool : Tool {
                     now = now,
                     selectedAsset = selectedAsset,
                     category = category,
-                    onSelectAsset = { selectedId = it.id },
+                    tab = stockTab,
+                    onSelectTab = { stockTabName = it.name },
+                    // 点行情或持仓里的品种，直接切到详情页查看与交易。
+                    onSelectAsset = {
+                        selectedId = it.id
+                        stockTabName = StockTab.DETAIL.name
+                    },
                     onSelectCategory = {
                         category = it
                         showWatchOnly = false
@@ -1092,7 +1116,8 @@ object StockTool : Tool {
                 visible = toastVisible,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 24.dp),
+                    // 给底部导航留出空间，避免提示条盖住标签。
+                    .padding(bottom = 92.dp),
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
@@ -1581,6 +1606,8 @@ private fun StockContent(
     now: Long,
     selectedAsset: StockAsset,
     category: AssetCategory?,
+    tab: StockTab,
+    onSelectTab: (StockTab) -> Unit,
     watchOnly: Boolean,
     sort: MarketSort,
     onSelectAsset: (StockAsset) -> Unit,
@@ -1607,9 +1634,10 @@ private fun StockContent(
     onRequestPutBond: (StockAsset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val marketValue = state.marketValue(now)
-    val scrollState = rememberScrollState()
-    val scope = rememberCoroutineScope()
+    // 系统返回键先回到行情页，再按一次才退出工具。
+    BackHandler(enabled = tab != StockTab.MARKET) {
+        onSelectTab(StockTab.MARKET)
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -1620,51 +1648,104 @@ private fun StockContent(
                         MaterialTheme.colorScheme.background,
                     ),
                 ),
-            )
-            .verticalScroll(scrollState)
+            ),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            when (tab) {
+                StockTab.MARKET -> MarketPage(
+                    state = state,
+                    coins = coins,
+                    now = now,
+                    selectedAsset = selectedAsset,
+                    category = category,
+                    watchOnly = watchOnly,
+                    sort = sort,
+                    onSelectAsset = onSelectAsset,
+                    onSelectCategory = onSelectCategory,
+                    onToggleWatchOnly = onToggleWatchOnly,
+                    onSelectSort = onSelectSort,
+                    onToggleWatch = onToggleWatch,
+                    onOpenPositions = { onSelectTab(StockTab.POSITIONS) },
+                )
+
+                StockTab.DETAIL -> DetailPage(
+                    state = state,
+                    coins = coins,
+                    now = now,
+                    selectedAsset = selectedAsset,
+                    onRequestBuy = onRequestBuy,
+                    onRequestSell = onRequestSell,
+                    onRequestLimitBuy = onRequestLimitBuy,
+                    onRequestLimitSell = onRequestLimitSell,
+                    onRequestConditionBuy = onRequestConditionBuy,
+                    onRequestConditionSell = onRequestConditionSell,
+                    onRequestMarginBuy = onRequestMarginBuy,
+                    onRequestShortSell = onRequestShortSell,
+                    onRequestCoverShort = onRequestCoverShort,
+                    onRequestConvertBond = onRequestConvertBond,
+                    onRequestPutBond = onRequestPutBond,
+                )
+
+                StockTab.POSITIONS -> PositionsPage(
+                    state = state,
+                    coins = coins,
+                    now = now,
+                    onSelectAsset = onSelectAsset,
+                    onToggleInfo = onToggleInfo,
+                    onOpenFarm = onOpenFarm,
+                    onShowReport = onShowReport,
+                    onRequestReset = onRequestReset,
+                    onCancelOrder = onCancelOrder,
+                    onRequestRepayMargin = onRequestRepayMargin,
+                    onRequestCoverShort = onRequestCoverShort,
+                )
+
+                StockTab.NEWS -> NewsPage(
+                    state = state,
+                    now = now,
+                    onToggleInfo = onToggleInfo,
+                )
+            }
+        }
+        StockTabBar(selected = tab, onSelect = onSelectTab)
+    }
+}
+
+/** 行情页：顶部账户概览 + 指数 + 筛选与行情列表。 */
+@Composable
+private fun MarketPage(
+    state: StockState,
+    coins: Int,
+    now: Long,
+    selectedAsset: StockAsset,
+    category: AssetCategory?,
+    watchOnly: Boolean,
+    sort: MarketSort,
+    onSelectAsset: (StockAsset) -> Unit,
+    onSelectCategory: (AssetCategory?) -> Unit,
+    onToggleWatchOnly: () -> Unit,
+    onSelectSort: (MarketSort) -> Unit,
+    onToggleWatch: (StockAsset) -> Unit,
+    onOpenPositions: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        AccountCard(
+        AccountSummaryBar(
             coins = coins,
-            marketValue = marketValue,
-            frozenCoins = state.orders.sumOf { it.frozenCoins },
-            marginDebt = state.marginDebt,
-            shortMargin = state.shortMarginTotal(),
-            shortPnl = state.shortPnl(now),
-            maintenanceRatio = state.maintenanceRatio(coins, now),
-            unrealized = state.unrealizedPnl(now),
+            totalAssets = state.totalAssets(coins, now),
             dayPnl = state.dayPnl(now),
-            costBasis = state.costBasis(),
-            onInfo = onToggleInfo,
-            onOpenFarm = onOpenFarm,
-            onRepayMargin = onRequestRepayMargin,
-            onShowReport = onShowReport,
-            onRequestReset = onRequestReset,
+            onClick = onOpenPositions,
         )
         MarketOverview(now = now)
-        AssetDetailCard(
-            asset = selectedAsset,
-            now = now,
-            holding = state.holding(selectedAsset),
-            short = state.shortPosition(selectedAsset),
-            history = state.history,
-            coins = coins,
-            frozenSell = state.frozenSellQuantity(selectedAsset.id),
-            cbEvent = state.cbEvents[selectedAsset.id],
-            onRequestBuy = onRequestBuy,
-            onRequestSell = onRequestSell,
-            onRequestLimitBuy = onRequestLimitBuy,
-            onRequestLimitSell = onRequestLimitSell,
-            onRequestConditionBuy = onRequestConditionBuy,
-            onRequestConditionSell = onRequestConditionSell,
-            onRequestMarginBuy = onRequestMarginBuy,
-            onRequestShortSell = onRequestShortSell,
-            onRequestCoverShort = { onRequestCoverShort(selectedAsset) },
-            onRequestConvertBond = { onRequestConvertBond(selectedAsset) },
-            onRequestPutBond = { onRequestPutBond(selectedAsset) },
-        )
-        MarketNewsCard(news = state.marketNews(now))
         CategoryFilter(
             selected = category,
             watchOnly = watchOnly,
@@ -1700,14 +1781,105 @@ private fun StockContent(
                 )
             }
         }
+    }
+}
+
+/** 详情页只放当前选中的品种，图表、盘口与交易按钮不再和行情列表混在一起。 */
+@Composable
+private fun DetailPage(
+    state: StockState,
+    coins: Int,
+    now: Long,
+    selectedAsset: StockAsset,
+    onRequestBuy: (Int) -> Unit,
+    onRequestSell: (Int) -> Unit,
+    onRequestLimitBuy: (Double?) -> Unit,
+    onRequestLimitSell: (Double?) -> Unit,
+    onRequestConditionBuy: () -> Unit,
+    onRequestConditionSell: () -> Unit,
+    onRequestMarginBuy: () -> Unit,
+    onRequestShortSell: () -> Unit,
+    onRequestCoverShort: (StockAsset) -> Unit,
+    onRequestConvertBond: (StockAsset) -> Unit,
+    onRequestPutBond: (StockAsset) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        AssetDetailCard(
+            asset = selectedAsset,
+            now = now,
+            holding = state.holding(selectedAsset),
+            short = state.shortPosition(selectedAsset),
+            history = state.history,
+            coins = coins,
+            frozenSell = state.frozenSellQuantity(selectedAsset.id),
+            cbEvent = state.cbEvents[selectedAsset.id],
+            onRequestBuy = onRequestBuy,
+            onRequestSell = onRequestSell,
+            onRequestLimitBuy = onRequestLimitBuy,
+            onRequestLimitSell = onRequestLimitSell,
+            onRequestConditionBuy = onRequestConditionBuy,
+            onRequestConditionSell = onRequestConditionSell,
+            onRequestMarginBuy = onRequestMarginBuy,
+            onRequestShortSell = onRequestShortSell,
+            onRequestCoverShort = { onRequestCoverShort(selectedAsset) },
+            onRequestConvertBond = { onRequestConvertBond(selectedAsset) },
+            onRequestPutBond = { onRequestPutBond(selectedAsset) },
+        )
+    }
+}
+
+/** 持仓页：账户、当前委托、持仓、融券与成交记录。 */
+@Composable
+private fun PositionsPage(
+    state: StockState,
+    coins: Int,
+    now: Long,
+    onSelectAsset: (StockAsset) -> Unit,
+    onToggleInfo: () -> Unit,
+    onOpenFarm: () -> Unit,
+    onShowReport: () -> Unit,
+    onRequestReset: () -> Unit,
+    onCancelOrder: (StockOrder) -> Unit,
+    onRequestRepayMargin: () -> Unit,
+    onRequestCoverShort: (StockAsset) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        AccountCard(
+            coins = coins,
+            marketValue = state.marketValue(now),
+            frozenCoins = state.orders.sumOf { it.frozenCoins },
+            marginDebt = state.marginDebt,
+            shortMargin = state.shortMarginTotal(),
+            shortPnl = state.shortPnl(now),
+            maintenanceRatio = state.maintenanceRatio(coins, now),
+            unrealized = state.unrealizedPnl(now),
+            dayPnl = state.dayPnl(now),
+            costBasis = state.costBasis(),
+            onInfo = onToggleInfo,
+            onOpenFarm = onOpenFarm,
+            onRepayMargin = onRequestRepayMargin,
+            onShowReport = onShowReport,
+            onRequestReset = onRequestReset,
+        )
+        if (state.orders.isNotEmpty()) {
+            OrdersSection(state = state, now = now, onCancel = onCancelOrder)
+        }
         HoldingsSection(
             state = state,
             now = now,
-            onSelect = { asset ->
-                onSelectAsset(asset)
-                // 持仓在列表最底部，选中后回到顶部，直接看到该品种详情。
-                scope.launch { scrollState.animateScrollTo(0) }
-            },
+            onSelect = onSelectAsset,
         )
         if (state.shorts.isNotEmpty()) {
             ShortPositionsSection(
@@ -1719,16 +1891,158 @@ private fun StockContent(
                 },
             )
         }
-        if (state.orders.isNotEmpty()) {
-            OrdersSection(state = state, now = now, onCancel = onCancelOrder)
-        }
         TradeHistorySection(history = state.history, now = now)
+    }
+}
+
+/** 资讯页：市场快讯、模拟盘说明与免责声明。 */
+@Composable
+private fun NewsPage(
+    state: StockState,
+    now: Long,
+    onToggleInfo: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        MarketNewsCard(news = state.marketNews(now), showAll = true)
+        Surface(
+            onClick = onToggleInfo,
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "模拟盘说明与交易规则",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "品种、交易时段、费用、存档与免责声明",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
         Text(
             "价格由随机曲线实时生成，仅用于模拟练习，不接入真实行情。" +
                 "可用资金与农场金币是同一笔钱，交易结果会同步写回农场存档。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** 行情页顶部的紧凑账户条，点一下可直达持仓页。 */
+@Composable
+private fun AccountSummaryBar(
+    coins: Int,
+    totalAssets: Int,
+    dayPnl: Int,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "可用资金",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "${formatCoins(coins)} 金币",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = GOLD_COLOR,
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "总资产",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = formatCoins(totalAssets),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "今日盈亏",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "${formatSignedCoins(dayPnl)} 金币",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pnlColor(dayPnl),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/** 底部四个页面标签。 */
+@Composable
+private fun StockTabBar(selected: StockTab, onSelect: (StockTab) -> Unit) {
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        StockTab.entries.forEach { item ->
+            NavigationBarItem(
+                selected = item == selected,
+                onClick = { onSelect(item) },
+                icon = {
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                label = { Text(item.label) },
+            )
+        }
     }
 }
 
@@ -2706,10 +3020,10 @@ private fun AssetDetailCard(
  * 也不会反过来影响价格。
  */
 @Composable
-private fun MarketNewsCard(news: List<MarketNews>) {
+private fun MarketNewsCard(news: List<MarketNews>, showAll: Boolean = false) {
     if (news.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
-    val shown = if (expanded) news else news.take(3)
+    val shown = if (showAll || expanded) news else news.take(3)
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2759,7 +3073,7 @@ private fun MarketNewsCard(news: List<MarketNews>) {
                     )
                 }
             }
-            if (news.size > 3) {
+            if (!showAll && news.size > 3) {
                 TextButton(
                     onClick = { expanded = !expanded },
                     contentPadding = PaddingValues(0.dp),
