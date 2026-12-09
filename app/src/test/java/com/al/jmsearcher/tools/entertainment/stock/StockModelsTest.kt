@@ -332,6 +332,51 @@ class StockModelsTest {
     }
 
     @Test
+    fun `最近交易日按北京时间跳过周末`() {
+        val days = StockMarket.CN.recentTradingDays(TEST_NOW, 10)
+        assertEquals(10, days.size)
+        assertEquals(beijingDayIndex(TEST_NOW), days.last().dayIndex)
+        days.forEach { day ->
+            val weekday = Math.floorMod(day.dayIndex + 3L, 7L).toInt()
+            assertTrue("交易日不能落在周末", weekday < 5)
+            assertTrue(day.start <= day.end)
+            assertTrue(day.previousClose < day.start)
+        }
+        assertTrue(days.zipWithNext().all { (a, b) -> a.dayIndex < b.dayIndex })
+    }
+
+    @Test
+    fun `日K包含完整的高低开盘收盘且当前收盘等于现价`() {
+        val bars = asset.dailyBars(TEST_NOW, 10)
+        assertEquals(10, bars.size)
+        bars.forEach { bar ->
+            assertTrue(bar.high >= bar.open)
+            assertTrue(bar.high >= bar.close)
+            assertTrue(bar.low <= bar.open)
+            assertTrue(bar.low <= bar.close)
+            assertTrue(bar.low <= bar.high)
+        }
+        assertEquals(asset.priceAt(TEST_NOW), bars.last().close, 0.0)
+        // 已经收盘的历史日 K 不随当前时间变化。
+        val later = asset.dailyBars(TEST_NOW + HOUR, 10)
+        assertEquals(bars.dropLast(1), later.dropLast(1))
+    }
+
+    @Test
+    fun `周K由日K聚合且区间有效`() {
+        val weeks = asset.weeklyBars(TEST_NOW, 4)
+        assertEquals(4, weeks.size)
+        weeks.forEach { bar ->
+            assertTrue(bar.high >= bar.low)
+            assertTrue(bar.high >= maxOf(bar.open, bar.close))
+            assertTrue(bar.low <= minOf(bar.open, bar.close))
+        }
+        assertTrue(weeks.zipWithNext().all { (a, b) -> a.dayIndex < b.dayIndex })
+        assertTrue(asset.weeklyBars(TEST_NOW, 0).isEmpty())
+        assertTrue(asset.dailyBars(TEST_NOW, 0).isEmpty())
+    }
+
+    @Test
     fun `期货只占用三分之一保证金但盈亏按三倍计算`() {
         val oil = StockAsset.FU_OIL
         assertEquals(3, oil.leverage)

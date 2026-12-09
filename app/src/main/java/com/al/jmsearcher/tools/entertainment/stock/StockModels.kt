@@ -126,10 +126,14 @@ internal enum class StockMarket(
     }
 
     /** 往前/往后各取 10 天，覆盖节假日连休也不至于找不到上一场交易。 */
-    private fun sessionsAround(now: Long): List<Session> {
+    private fun sessionsAround(
+        now: Long,
+        backDays: Int = 10,
+        forwardDays: Int = 10,
+    ): List<Session> {
         val today = beijingDayIndex(now)
-        val list = ArrayList<Session>(sessions.size * 21)
-        for (day in today - 10..today + 10) {
+        val list = ArrayList<Session>(sessions.size * (backDays + forwardDays + 1))
+        for (day in today - backDays..today + forwardDays) {
             if (weekdayOf(day) >= 5) continue
             sessions.forEach { definition ->
                 val start = day * DAY_MILLIS -
@@ -143,6 +147,54 @@ internal enum class StockMarket(
         }
         list.sortBy { it.start }
         return list
+    }
+
+    /**
+     * 最近 [count] 个已经开始的交易日。
+     *
+     * 一个交易日按开盘当天的北京时间归组；美股跨午夜，仍在开盘那天算一天。
+     * [TradingDay.previousClose] 是上一交易日的收盘时间，用于当天涨跌停基准。
+     */
+    fun recentTradingDays(now: Long, count: Int): List<TradingDay> {
+        if (count <= 0) return emptyList()
+        // 周 K 需要较长的回看窗口，多生成一些再截取。
+        val all = sessionsAround(now, backDays = 320, forwardDays = 1)
+        val grouped = LinkedHashMap<Long, MutableList<Session>>()
+        all.forEach { session ->
+            grouped.getOrPut(beijingDayIndex(session.start)) { mutableListOf() }
+                .add(session)
+        }
+        val days = grouped.entries
+            .map { (index, sessions) ->
+                TradingDay(
+                    dayIndex = index,
+                    start = sessions.first().start,
+                    end = sessions.last().end,
+                    previousClose = 0L,
+                )
+            }
+            .filter { it.start <= now }
+            .sortedBy { it.start }
+        return days.mapIndexed { index, day ->
+            day.copy(
+                previousClose = days.getOrNull(index - 1)?.end
+                    ?: (day.start - DAY_MILLIS),
+            )
+        }.takeLast(count)
+    }
+
+    /**
+     * 挂在 [time] 的限价委托最晚有效到什么时候。
+     *
+     * 开市期间挂单当日收盘失效；午休、盘后或周末挂单顺延到下一交易日的
+     * 最后一段收盘，和券商「当日委托有效」的规则一致。
+     */
+    fun orderValidUntil(time: Long): Long {
+        val all = sessionsAround(time, backDays = 10, forwardDays = 14)
+        val current = all.firstOrNull { time >= it.start && time < it.end }
+        val anchor = current ?: all.firstOrNull { it.start > time } ?: return time
+        val day = beijingDayIndex(anchor.start)
+        return all.last { beijingDayIndex(it.start) == day }.end
     }
 
     private data class Session(val start: Long, val end: Long)
@@ -174,6 +226,25 @@ internal data class DayStats(
 ) {
     val amplitudePercent: Double
         get() = if (prevClose > 0.0) (high - low) / prevClose * 100.0 else 0.0
+}
+
+/** 一个交易日的时间范围，以及上一交易日收盘时间。 */
+internal data class TradingDay(
+    val dayIndex: Long,
+    val start: Long,
+    val end: Long,
+    val previousClose: Long,
+)
+
+/** 一根 K 线：开盘、最高、最低、收盘，日 K 与周 K 共用。 */
+internal data class DailyBar(
+    val dayIndex: Long,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+) {
+    val isUp: Boolean get() = close >= open
 }
 
 /**
@@ -436,6 +507,53 @@ internal enum class StockAsset(
         )
     }
 
+    /** 最近 [count] 个交易日的日 K；当前交易日按现价收盘。 */
+    fun dailyBars(now: Long, count: Int): List<DailyBar> {
+        if (count <= 0) return emptyList()
+        return exchange.recentTradingDays(now, count).map { day ->
+            // 每一天的涨跌停都以它自己的上一交易日收盘价为基准。
+            val base = rawPriceAt(day.previousClose)
+            val sampleEnd = if (now < day.end) maxOf(day.start, now) else day.end
+            val open = clampedPrice(day.start, base)
+            var high = open
+            var low = open
+            val steps = 48
+            for (index in 1..steps) {
+                val time = day.start + (sampleEnd - day.start) * index / steps
+                val price = clampedPrice(time, base)
+                if (price > high) high = price
+                if (price < low) low = price
+            }
+            DailyBar(
+                dayIndex = day.dayIndex,
+                open = open,
+                high = high,
+                low = low,
+                close = clampedPrice(sampleEnd, base),
+            )
+        }
+    }
+
+    /** 最近 [count] 周的周 K，由日 K 聚合而来。 */
+    fun weeklyBars(now: Long, count: Int): List<DailyBar> {
+        if (count <= 0) return emptyList()
+        val days = dailyBars(now, count * 5 + 10)
+        if (days.isEmpty()) return emptyList()
+        val weeks = LinkedHashMap<Long, MutableList<DailyBar>>()
+        days.forEach { bar ->
+            weeks.getOrPut(weekIndexOf(bar.dayIndex)) { mutableListOf() }.add(bar)
+        }
+        return weeks.values.map { group ->
+            DailyBar(
+                dayIndex = group.first().dayIndex,
+                open = group.first().open,
+                high = group.maxOf { it.high },
+                low = group.minOf { it.low },
+                close = group.last().close,
+            )
+        }.takeLast(count)
+    }
+
     /** 买入 [quantity] 个单位的成交金额（期货为保证金），不含费用。 */
     fun buyAmount(quantity: Int, price: Double): Int {
         if (quantity <= 0 || price <= 0.0) return 0
@@ -571,6 +689,80 @@ internal data class StockTrade(
     val tax: Int,
 )
 
+/**
+ * 一笔限价委托。
+ *
+ * 挂单时按 [limitPrice] 冻结买入资金（[frozenCoins]）或占用可卖数量；
+ * 开市后行情触及委托价即成交，[validUntil] 收盘前未成交则自动撤单。
+ */
+internal data class StockOrder(
+    val id: Long,
+    val assetId: String,
+    val isBuy: Boolean,
+    val quantity: Int,
+    val limitPrice: Double,
+    val placedAt: Long,
+    val validUntil: Long,
+    /** 买入委托已经冻结的金币；卖出委托为 0。 */
+    val frozenCoins: Int = 0,
+)
+
+/** 一笔挂单成交的摘要，用于界面提示。 */
+internal data class OrderFill(
+    val assetId: String,
+    val isBuy: Boolean,
+    val quantity: Int,
+    val price: Double,
+    val timeMillis: Long,
+)
+
+/** 撮合结果：[state] 已移除成交/过期委托，[cashDelta] 是应退回或到账的金币。 */
+internal data class OrderSettlement(
+    val state: StockState,
+    val cashDelta: Int,
+    val fills: List<OrderFill>,
+    val expired: List<StockOrder>,
+) {
+    val changed: Boolean
+        get() = fills.isNotEmpty() || expired.isNotEmpty()
+}
+
+private fun StockOrder.matchesPrice(price: Double): Boolean =
+    if (isBuy) price <= limitPrice else price >= limitPrice
+
+private fun StockOrder.findFill(
+    asset: StockAsset,
+    now: Long,
+    backfill: Boolean,
+): OrderFill? {
+    if (!backfill) {
+        val market = asset.marketState(now)
+        if (!market.isOpen) return null
+        val price = asset.priceAt(now)
+        return if (matchesPrice(price)) {
+            OrderFill(assetId, isBuy, quantity, price, now)
+        } else {
+            null
+        }
+    }
+    val end = minOf(now, validUntil)
+    var time = placedAt + MINUTE_MILLIS
+    while (time <= end) {
+        val market = asset.marketState(time)
+        if (market.isOpen) {
+            val price = asset.priceAt(time)
+            if (matchesPrice(price)) {
+                return OrderFill(assetId, isBuy, quantity, price, time)
+            }
+            time += MINUTE_MILLIS
+        } else {
+            // 跳过午休、收盘和周末，避免逐分钟空转。
+            time = maxOf(market.nextOpen, time + MINUTE_MILLIS)
+        }
+    }
+    return null
+}
+
 /** 一次买卖的结果；[executed] 为 false 时 [state] 与 [coinDelta] 都不变。 */
 internal data class TradeResult(
     val state: StockState,
@@ -593,10 +785,71 @@ internal data class StockState(
     val realizedCoins: Int = 0,
     /** 最近的成交记录，新的在前。 */
     val history: List<StockTrade> = emptyList(),
+    /** 尚未成交的限价委托，按挂出时间排序。 */
+    val orders: List<StockOrder> = emptyList(),
 ) {
     fun holding(asset: StockAsset): StockHolding? = holdings[asset.id]
 
     fun quantity(asset: StockAsset): Int = holding(asset)?.quantity ?: 0
+
+    /** 已被卖单占用、暂时不能再次卖出的数量。 */
+    fun frozenSellQuantity(assetId: String): Int =
+        orders.filter { !it.isBuy && it.assetId == assetId }.sumOf { it.quantity }
+
+    /**
+     * 撮合未成交的限价委托。
+     *
+     * [backfill] 为 true 时从每笔委托挂出后按分钟回放，模拟离开应用期间
+     * 行情触及委托价也能成交；为 false 时只检查当前这一刻。已过
+     * [StockOrder.validUntil] 的委托会被撤销，买入冻结资金通过
+     * [OrderSettlement.cashDelta] 退回。
+     */
+    fun matchOrders(now: Long, backfill: Boolean = false): OrderSettlement {
+        if (orders.isEmpty()) {
+            return OrderSettlement(this, 0, emptyList(), emptyList())
+        }
+        var state = this
+        var cashDelta = 0
+        val remaining = ArrayList<StockOrder>(orders.size)
+        val fills = ArrayList<OrderFill>()
+        val expired = ArrayList<StockOrder>()
+        orders.sortedBy { it.placedAt }.forEach { order ->
+            val asset = StockAsset.fromId(order.assetId) ?: return@forEach
+            val fill = order.findFill(asset, now, backfill)
+            if (fill == null) {
+                if (now >= order.validUntil) {
+                    expired += order
+                    if (order.isBuy) cashDelta += order.frozenCoins
+                } else {
+                    remaining += order
+                }
+                return@forEach
+            }
+            val result = if (order.isBuy) {
+                state.buy(asset, order.quantity, fill.price, Int.MAX_VALUE, fill.timeMillis)
+            } else {
+                state.sell(asset, order.quantity, fill.price, fill.timeMillis)
+            }
+            if (!result.executed) {
+                remaining += order
+                return@forEach
+            }
+            cashDelta += if (order.isBuy) {
+                // 冻结金额按委托价计算，实际成交更便宜时把差额退回。
+                (order.frozenCoins + result.coinDelta).coerceAtLeast(0)
+            } else {
+                result.coinDelta
+            }
+            state = result.state
+            fills += fill
+        }
+        return OrderSettlement(
+            state = state.copy(orders = remaining),
+            cashDelta = cashDelta,
+            fills = fills,
+            expired = expired,
+        )
+    }
 
     fun marketValue(now: Long): Int =
         holdings.values.sumOf { holding ->
@@ -755,6 +1008,9 @@ internal const val STAMP_DUTY_RATE = 0.0005
 /** 最多保留的成交记录数量。 */
 internal const val MAX_TRADE_HISTORY = 50
 
+/** 同时存在的限价委托上限。 */
+internal const val MAX_PENDING_ORDERS = 20
+
 /** 佣金；金额越大越接近千分之一。 */
 internal fun tradeFee(amount: Int): Int {
     if (amount <= 0) return 0
@@ -779,6 +1035,10 @@ private fun beijingMinuteOfDay(timeMillis: Long): Int =
 /** 0 = 周一 … 6 = 周日。 */
 private fun weekdayOf(dayIndex: Long): Int =
     Math.floorMod(dayIndex + 3L, 7L).toInt()
+
+/** 周序号，周一为一周的开始，用于周 K 聚合。 */
+private fun weekIndexOf(dayIndex: Long): Long =
+    Math.floorDiv(dayIndex + 3L, 7L)
 
 /** 北京时间 HH:mm。 */
 internal fun formatClock(timeMillis: Long): String {

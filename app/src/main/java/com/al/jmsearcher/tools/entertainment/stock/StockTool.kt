@@ -54,11 +54,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -83,6 +85,7 @@ import java.util.TimeZone
 private val UP_COLOR = Color(0xFFFF6B6B)
 private val DOWN_COLOR = Color(0xFF4ECB71)
 private val GOLD_COLOR = Color(0xFFFFC94D)
+private val MA10_COLOR = Color(0xFF9FB4FF)
 
 /**
  * 模拟股市：用农场金币体验股票、基金、转债与期货。
@@ -790,12 +793,10 @@ private fun AssetDetailCard(
                 )
             }
 
-            SessionChart(
+            PriceChart(
                 asset = asset,
                 now = now,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
 
             if (holding != null) {
@@ -1016,6 +1017,177 @@ private fun SessionChart(asset: StockAsset, now: Long, modifier: Modifier = Modi
             )
         }
     }
+}
+
+/** 详情卡里的图表模式。 */
+private enum class ChartMode(val label: String) {
+    TIME("分时"),
+    DAY("日K"),
+    WEEK("周K"),
+}
+
+@Composable
+private fun PriceChart(asset: StockAsset, now: Long, modifier: Modifier = Modifier) {
+    var mode by remember(asset.id) { mutableStateOf(ChartMode.TIME) }
+    val minuteKey = now / 60_000L
+    val bars = remember(asset, mode, minuteKey) {
+        when (mode) {
+            ChartMode.DAY -> asset.dailyBars(now, 40)
+            ChartMode.WEEK -> asset.weeklyBars(now, 24)
+            ChartMode.TIME -> emptyList()
+        }
+    }
+    Column(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChartMode.entries.forEach { item ->
+                val selected = item == mode
+                TextButton(
+                    onClick = { mode = item },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(26.dp),
+                ) {
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (mode != ChartMode.TIME) {
+                Text(
+                    text = "MA5",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GOLD_COLOR,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "MA10",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MA10_COLOR,
+                )
+            }
+        }
+        when (mode) {
+            ChartMode.TIME -> SessionChart(
+                asset = asset,
+                now = now,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp),
+            )
+
+            ChartMode.DAY, ChartMode.WEEK -> CandleChart(
+                bars = bars,
+                label = if (mode == ChartMode.DAY) "日K · 40 个交易日" else "周K · 24 周",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(150.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CandleChart(
+    bars: List<DailyBar>,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(modifier = modifier) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) {
+            if (bars.isEmpty()) return@Canvas
+            val minValue = bars.minOf { it.low }
+            val maxValue = bars.maxOf { it.high }
+            val span = (maxValue - minValue).coerceAtLeast(0.000001)
+            val padding = size.height * 0.08f
+            val usable = (size.height - padding * 2).coerceAtLeast(1f)
+            fun yOf(value: Double): Float =
+                (padding + (maxValue - value) / span * usable).toFloat()
+
+            val slot = size.width / bars.size
+            val bodyWidth = (slot * 0.58f).coerceAtLeast(1.5f)
+            bars.forEachIndexed { index, bar ->
+                val centerX = slot * index + slot / 2
+                val color = if (bar.isUp) UP_COLOR else DOWN_COLOR
+                drawLine(
+                    color = color,
+                    start = Offset(centerX, yOf(bar.high)),
+                    end = Offset(centerX, yOf(bar.low)),
+                    strokeWidth = 1f,
+                )
+                val top = minOf(yOf(bar.open), yOf(bar.close))
+                val bottom = maxOf(yOf(bar.open), yOf(bar.close))
+                drawRect(
+                    color = color,
+                    topLeft = Offset(centerX - bodyWidth / 2, top),
+                    size = Size(bodyWidth, (bottom - top).coerceAtLeast(1f)),
+                )
+            }
+            drawMovingAverage(bars, period = 5, color = GOLD_COLOR, slot = slot) { yOf(it) }
+            drawMovingAverage(bars, period = 10, color = MA10_COLOR, slot = slot) { yOf(it) }
+        }
+        Spacer(Modifier.height(3.dp))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = labelColor,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (bars.isEmpty()) {
+                    "暂无数据"
+                } else {
+                    "${formatDayLabel(bars.first().dayIndex)} - " +
+                        formatDayLabel(bars.last().dayIndex)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = labelColor,
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawMovingAverage(
+    bars: List<DailyBar>,
+    period: Int,
+    color: Color,
+    slot: Float,
+    yOf: (Double) -> Float,
+) {
+    if (bars.size < period) return
+    val path = Path()
+    for (index in period - 1 until bars.size) {
+        val average = (index - period + 1..index)
+            .sumOf { bars[it].close } / period
+        val x = slot * index + slot / 2
+        val y = yOf(average)
+        if (index == period - 1) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    drawPath(path = path, color = color, style = Stroke(width = 1.2.dp.toPx()))
+}
+
+/** 把北京时间天数序号格式化成 MM-dd，用于 K 线的起止日期。 */
+private fun formatDayLabel(dayIndex: Long): String {
+    val calendar = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"))
+    calendar.timeInMillis = dayIndex * DAY_MILLIS - 8 * 3_600_000L
+    return String.format(
+        Locale.US,
+        "%02d-%02d",
+        calendar.get(Calendar.MONTH) + 1,
+        calendar.get(Calendar.DAY_OF_MONTH),
+    )
 }
 
 @Composable
