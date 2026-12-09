@@ -544,6 +544,10 @@ internal enum class StockAsset(
     val optionStrike: Double? = null,
     val optionIsCall: Boolean = true,
     val optionUnderlyingId: String? = null,
+    /** 可转债的转股价格（每 100 元面值可转成的正股价格）；0 表示不可转股。 */
+    val conversionPrice: Double = 0.0,
+    /** 可转债对应的正股 id；null 表示没有转股条款。 */
+    val underlyingId: String? = null,
     val annualRate: Double = 0.0,
     /** 逆回购期限（交易日数）；0 表示不是期限型品种。 */
     val repoTermDays: Int = 0,
@@ -684,9 +688,28 @@ internal enum class StockAsset(
         volatility = 0.035,
         riskLabel = "高",
         unit = "张",
-        note = "兼具债性与股性，10 张一手，涨跌幅上限 20%，支持 T+0",
+        note = "青山科技发行的可转债，10 张一手，可按 14.40 元/股转股；T+0",
         dailyLimit = 0.20,
         tPlusOne = false,
+        conversionPrice = 14.40,
+        underlyingId = "a_qingshan",
+    ),
+    CB_SEA(
+        id = "cb_sea",
+        displayName = "海风转债",
+        ticker = "SIMCB2",
+        market = "可转债",
+        exchange = StockMarket.CN,
+        category = AssetCategory.BOND,
+        basePrice = 97.50,
+        volatility = 0.045,
+        riskLabel = "高",
+        unit = "张",
+        note = "长风制造发行的可转债，可按 13.20 元/股转股；含回售条款",
+        dailyLimit = 0.20,
+        tPlusOne = false,
+        conversionPrice = 13.20,
+        underlyingId = "a_changfeng",
     ),
     FU_OIL(
         id = "fu_oil",
@@ -968,6 +991,100 @@ internal enum class StockAsset(
 
     /** 期货每天收盘后按结算价进行无负债结算。 */
     val isFutures: Boolean get() = category == AssetCategory.FUTURES
+
+    /** 是否为带转股条款的可转债。 */
+    val isConvertible: Boolean
+        get() = category == AssetCategory.BOND && conversionPrice > 0.0 &&
+            underlyingId?.let(StockAsset::fromId) != null
+
+    /** 可转债对应的正股。 */
+    val conversionUnderlying: StockAsset?
+        get() = if (isConvertible) underlyingId?.let(StockAsset::fromId) else null
+
+    /** [bonds] 张转债按面值能转成的整数股数。 */
+    fun conversionShares(bonds: Int): Int =
+        if (!isConvertible || bonds <= 0) {
+            0
+        } else {
+            // 加一点容差，避免 1800 / 14.4 这类整数倍被浮点误差算成 124.999…
+            Math.floor(bonds * 100.0 / conversionPrice + 1e-9).toInt()
+        }
+
+    /** 转股时不足 1 股的零头，按 [stockPrice] 折成的现金（四舍五入到金币）。 */
+    fun conversionRemainderCash(bonds: Int, stockPrice: Double): Int {
+        if (!isConvertible || bonds <= 0) return 0
+        val shares = conversionShares(bonds)
+        val fraction = (bonds * 100.0 / conversionPrice - shares).coerceIn(0.0, 1.0)
+        return (fraction * stockPrice).roundToInt().coerceAtLeast(0)
+    }
+
+    /** 转股价值：每张转债按正股现价换算的价值（元）。 */
+    fun conversionValue(now: Long): Double? {
+        val stock = conversionUnderlying ?: return null
+        return 100.0 / conversionPrice * stock.priceAt(now)
+    }
+
+    /** 每张转债的转股溢价率；正值表示转债比转股价值贵。 */
+    fun conversionPremium(now: Long): Double? {
+        val value = conversionValue(now) ?: return null
+        if (value <= 0.0) return null
+        return (priceAt(now) / value - 1.0) * 100.0
+    }
+
+    /** 公告截止日收盘时点（北京时间 15:00）。 */
+    fun cbDeadlineClose(dayIndex: Long): Long =
+        dayIndex * DAY_MILLIS - BEIJING_OFFSET_MILLIS + 15 * 3_600_000L
+
+    /** 从 [fromDay] 起第 [count] 个交易日（不含当天）。 */
+    fun tradingDayAfter(fromDay: Long, count: Int): Long {
+        var day = fromDay
+        var remaining = count
+        while (remaining > 0) {
+            day += 1
+            if (!exchange.closedOn(day)) remaining -= 1
+        }
+        return day
+    }
+
+    /**
+     * 统计最近 [CB_WINDOW_TRADING_DAYS] 个已收盘交易日中，转股价值满足
+     * [test] 的天数；不含今天，避免盘中价格反复触发公告。
+     */
+    fun cbWindowHits(today: Long, test: (Double) -> Boolean): Int {
+        val stock = conversionUnderlying ?: return 0
+        var day = today - 1
+        var examined = 0
+        var guard = 0
+        var hits = 0
+        while (examined < CB_WINDOW_TRADING_DAYS && guard < 120) {
+            guard += 1
+            if (!exchange.closedOn(day)) {
+                examined += 1
+                val value = 100.0 / conversionPrice * stock.priceAt(cbDeadlineClose(day))
+                if (test(value)) hits += 1
+            }
+            day -= 1
+        }
+        return hits
+    }
+
+    /** 当前转债条款状态，用于详情页与新闻卡片。 */
+    fun cbStatus(now: Long): CbStatus? {
+        if (!isConvertible) return null
+        val value = conversionValue(now) ?: return null
+        val today = beijingDayIndex(now)
+        val redeemHits = cbWindowHits(today) { it >= CB_REDEEM_LEVEL }
+        val putHits = cbWindowHits(today) { it <= CB_PUT_LEVEL }
+        return CbStatus(
+            bondPrice = priceAt(now),
+            conversionValue = value,
+            premiumPercent = conversionPremium(now) ?: 0.0,
+            redeemHits = redeemHits,
+            putHits = putHits,
+            redeemMet = redeemHits >= CB_TRIGGER_TRADING_DAYS,
+            putMet = putHits >= CB_TRIGGER_TRADING_DAYS,
+        )
+    }
 
     /**
      * 逆回购的到期日：从 [openedDay] 起数 [repoTermDays] 个交易日。
@@ -2017,6 +2134,96 @@ internal data class TradeResult(
     val executed: Boolean get() = quantity > 0
 }
 
+/** 可转债公告类型：达到强赎线后的提前赎回，或达到回售线后的持有人回售。 */
+internal enum class CbEventKind(val label: String) {
+    REDEEM("提前赎回"),
+    PUT("回售"),
+}
+
+/**
+ * 一条待处理的可转债公告。
+ *
+ * [announcedDay] 是公告的北京时间交易日，[deadlineDay] 是最后可操作/兑付的
+ * 交易日；强赎到期后按 [price] 自动赎回，回售则需要持有人在 [deadlineDay]
+ * 收盘前手动申报。
+ */
+internal data class CbEvent(
+    val assetId: String,
+    val kind: CbEventKind,
+    val announcedDay: Long,
+    val deadlineDay: Long,
+    /** 每张转债的兑付价（元）。 */
+    val price: Double,
+)
+
+/** 转债条款的实时状态，用于详情页展示。 */
+internal data class CbStatus(
+    val bondPrice: Double,
+    val conversionValue: Double,
+    val premiumPercent: Double,
+    val redeemHits: Int,
+    val putHits: Int,
+    val redeemMet: Boolean,
+    val putMet: Boolean,
+)
+
+/** 新发布的转债公告摘要，用于提示与新闻卡片。 */
+internal data class CbNotice(
+    val assetId: String,
+    val kind: CbEventKind,
+    val deadlineDay: Long,
+    val price: Double,
+)
+
+/** 一笔到期自动强赎的记录。 */
+internal data class CbRedemption(
+    val assetId: String,
+    val quantity: Int,
+    val price: Double,
+    val proceeds: Int,
+    val day: Long,
+)
+
+/** 转债公告结算结果；[changed] 为 true 时需要写回存档。 */
+internal data class CbSettlement(
+    val state: StockState,
+    val cashDelta: Int = 0,
+    val notices: List<CbNotice> = emptyList(),
+    val redemptions: List<CbRedemption> = emptyList(),
+    val changed: Boolean = false,
+)
+
+/** 一次转股的结果：[bonds] 张转债换得 [shares] 股正股，[cash] 为零股折现。 */
+internal data class BondConversion(
+    val state: StockState? = null,
+    val bonds: Int = 0,
+    val shares: Int = 0,
+    val cash: Int = 0,
+) {
+    val executed: Boolean get() = state != null && bonds > 0 && shares > 0
+}
+
+/** 一次回售申报的结果。 */
+internal data class CbPutResult(
+    val state: StockState? = null,
+    val quantity: Int = 0,
+    val price: Double = 0.0,
+    val proceeds: Int = 0,
+) {
+    val executed: Boolean get() = state != null && quantity > 0
+}
+
+/** 市场快讯的情绪色彩，只影响显示颜色，不改变行情。 */
+internal enum class NewsTone { POSITIVE, NEGATIVE, NEUTRAL }
+
+/** 一条信息性市场快讯；由当前时间与账户状态确定性生成，不改变价格。 */
+internal data class MarketNews(
+    val id: String,
+    val title: String,
+    val body: String,
+    val tone: NewsTone = NewsTone.NEUTRAL,
+)
+
 /** 融资利息的结算结果；[days] 为本次补算的天数。 */
 internal data class MarginInterestSettlement(
     val state: StockState,
@@ -2268,6 +2475,12 @@ internal data class StockState(
     val winTrades: Int = 0,
     /** 平仓亏损的次数，用于计算胜率。 */
     val lossTrades: Int = 0,
+    /** 可转债的强赎 / 回售公告，按转债 id 保存。 */
+    val cbEvents: Map<String, CbEvent> = emptyMap(),
+    /** 上一次检查转债条款的北京时间交易日；0 表示尚未检查。 */
+    val cbCheckDay: Long = 0L,
+    /** 每种转债最近一次发公告的交易日，用于避免回售窗口刚结束就重复公告。 */
+    val cbCooldown: Map<String, Long> = emptyMap(),
 ) {
     fun holding(asset: StockAsset): StockHolding? = holdings[asset.id]
 
@@ -3258,6 +3471,353 @@ internal data class StockState(
         )
     }
 
+    /**
+     * 可转债转股：按面值 100 元/张除以转股价换成整数股正股。
+     *
+     * 不足 1 股的零头按正股现价折成现金，与新股份一起计入本次结果；新股的
+     * 成本基础是「债券成本 − 零股现金」，A 股正股按 T+1 计算可卖数量。
+     */
+    fun convertBond(asset: StockAsset, quantity: Int, timeMillis: Long): BondConversion {
+        if (!asset.isConvertible) return BondConversion()
+        val stock = asset.conversionUnderlying ?: return BondConversion()
+        val holding = holdings[asset.id] ?: return BondConversion()
+        val count = quantity.coerceIn(0, holding.quantity)
+        if (count <= 0) return BondConversion()
+        val shares = asset.conversionShares(count)
+        if (shares <= 0) return BondConversion()
+        val stockPrice = stock.priceAt(timeMillis)
+        val cash = asset.conversionRemainderCash(count, stockPrice)
+        val bondCost = holding.avgPrice * count
+        val shareBasis = ((bondCost - cash).coerceAtLeast(0.0)) / shares
+        val day = beijingDayIndex(timeMillis)
+        val updated = holdings.toMutableMap()
+        val remaining = holding.quantity - count
+        if (remaining > 0) {
+            updated[asset.id] = holding.copy(quantity = remaining)
+        } else {
+            updated.remove(asset.id)
+        }
+        val old = updated[stock.id]
+        val oldQuantity = old?.quantity ?: 0
+        val newQuantity = oldQuantity + shares
+        val avgPrice = if (old == null) {
+            shareBasis
+        } else {
+            (old.avgPrice * oldQuantity + shareBasis * shares) / newQuantity
+        }
+        val sameDay = old != null && old.boughtDay == day
+        updated[stock.id] = if (old == null) {
+            StockHolding(
+                assetId = stock.id,
+                quantity = shares,
+                avgPrice = avgPrice,
+                todayBought = shares,
+                boughtDay = day,
+                openedDay = day,
+            )
+        } else {
+            old.copy(
+                quantity = newQuantity,
+                avgPrice = avgPrice,
+                todayBought = (if (sameDay) old.todayBought else 0) + shares,
+                boughtDay = day,
+            )
+        }
+        val record = StockTrade(
+            timeMillis = timeMillis,
+            assetId = stock.id,
+            isBuy = true,
+            quantity = shares,
+            price = shareBasis,
+            amount = (bondCost - cash).roundToInt().coerceAtLeast(0),
+            fee = 0,
+            tax = 0,
+            note = "${asset.displayName}转股",
+        )
+        return BondConversion(
+            state = copy(
+                holdings = updated,
+                trades = trades + 1,
+                history = (listOf(record) + history).take(MAX_TRADE_HISTORY),
+            ),
+            bonds = count,
+            shares = shares,
+            cash = cash,
+        )
+    }
+
+    /** 在回售窗口内把全部持仓按公告价回售给发行方。 */
+    fun putBackBond(asset: StockAsset, now: Long): CbPutResult {
+        val event = cbEvents[asset.id] ?: return CbPutResult()
+        if (event.kind != CbEventKind.PUT) return CbPutResult()
+        if (now >= asset.cbDeadlineClose(event.deadlineDay)) return CbPutResult()
+        val holding = holdings[asset.id] ?: return CbPutResult()
+        if (holding.quantity <= 0) return CbPutResult()
+        val proceeds = (event.price * holding.quantity).roundToInt().coerceAtLeast(0)
+        val record = StockTrade(
+            timeMillis = now,
+            assetId = asset.id,
+            isBuy = false,
+            quantity = holding.quantity,
+            price = event.price,
+            amount = proceeds,
+            fee = 0,
+            tax = 0,
+            note = "回售",
+        )
+        return CbPutResult(
+            state = copy(
+                holdings = holdings - asset.id,
+                trades = trades + 1,
+                history = (listOf(record) + history).take(MAX_TRADE_HISTORY),
+                cbEvents = cbEvents - asset.id,
+            ),
+            quantity = holding.quantity,
+            price = event.price,
+            proceeds = proceeds,
+        )
+    }
+
+    /**
+     * 每日检查可转债条款并处理到期公告。
+     *
+     * 强赎 / 回售条件按最近 [CB_WINDOW_TRADING_DAYS] 个已收盘交易日统计，
+     * 达到 [CB_TRIGGER_TRADING_DAYS] 天后发布公告；强赎公告到期按
+     * [CB_REDEEM_PRICE] 自动赎回，回售公告到期作废。公告只针对持仓中的转债，
+     * 同一只转债两次公告之间至少间隔 [CB_EVENT_COOLDOWN_DAYS] 天。
+     */
+    fun settleCbEvents(now: Long): CbSettlement {
+        val hasBond = holdings.keys.any { id ->
+            StockAsset.fromId(id)?.isConvertible == true
+        }
+        if (cbEvents.isEmpty() && !hasBond) return CbSettlement(this)
+        val today = beijingDayIndex(now)
+        var state = this
+        var cashDelta = 0
+        var dirty = false
+        val notices = ArrayList<CbNotice>()
+        val redemptions = ArrayList<CbRedemption>()
+        val events = LinkedHashMap(cbEvents)
+        var cooldown = cbCooldown
+
+        events.values.toList().forEach { event ->
+            val asset = StockAsset.fromId(event.assetId)
+            if (asset == null) {
+                events.remove(event.assetId)
+                dirty = true
+                return@forEach
+            }
+            val deadlineClose = asset.cbDeadlineClose(event.deadlineDay)
+            if (now < deadlineClose) return@forEach
+            if (event.kind == CbEventKind.REDEEM) {
+                val holding = state.holdings[asset.id]
+                val count = holding?.quantity ?: 0
+                if (holding != null && count > 0) {
+                    val proceeds = (event.price * count).roundToInt().coerceAtLeast(0)
+                    val record = StockTrade(
+                        timeMillis = deadlineClose,
+                        assetId = asset.id,
+                        isBuy = false,
+                        quantity = count,
+                        price = event.price,
+                        amount = proceeds,
+                        fee = 0,
+                        tax = 0,
+                        note = "强赎自动赎回",
+                    )
+                    state = state.copy(
+                        holdings = state.holdings - asset.id,
+                        trades = state.trades + 1,
+                        history = (listOf(record) + state.history).take(MAX_TRADE_HISTORY),
+                    )
+                    cashDelta += proceeds
+                    redemptions += CbRedemption(
+                        assetId = asset.id,
+                        quantity = count,
+                        price = event.price,
+                        proceeds = proceeds,
+                        day = event.deadlineDay,
+                    )
+                }
+            }
+            // 回售公告到期未申报就自动失效，持仓保留。
+            events.remove(event.assetId)
+            dirty = true
+        }
+
+        if (cbCheckDay != today) {
+            StockAsset.entries.forEach { asset ->
+                if (!asset.isConvertible) return@forEach
+                val holding = state.holdings[asset.id]
+                if (holding == null || holding.quantity <= 0) return@forEach
+                if (events.containsKey(asset.id)) return@forEach
+                val last = cooldown[asset.id]
+                if (last != null && today - last < CB_EVENT_COOLDOWN_DAYS) return@forEach
+                val status = asset.cbStatus(now) ?: return@forEach
+                val kind = when {
+                    status.redeemMet -> CbEventKind.REDEEM
+                    status.putMet -> CbEventKind.PUT
+                    else -> return@forEach
+                }
+                val price = if (kind == CbEventKind.REDEEM) {
+                    CB_REDEEM_PRICE
+                } else {
+                    CB_PUT_PRICE
+                }
+                val deadline = asset.tradingDayAfter(today, CB_NOTICE_TRADING_DAYS)
+                events[asset.id] = CbEvent(
+                    assetId = asset.id,
+                    kind = kind,
+                    announcedDay = today,
+                    deadlineDay = deadline,
+                    price = price,
+                )
+                cooldown = cooldown + (asset.id to today)
+                notices += CbNotice(asset.id, kind, deadline, price)
+            }
+            state = state.copy(cbCheckDay = today)
+            dirty = true
+        }
+
+        if (!dirty) return CbSettlement(this)
+        return CbSettlement(
+            state = state.copy(cbEvents = events, cbCooldown = cooldown),
+            cashDelta = cashDelta,
+            notices = notices,
+            redemptions = redemptions,
+            changed = true,
+        )
+    }
+
+    /**
+     * 生成信息性市场快讯：转债公告、持仓异动、转债估值、市场概览与持仓提醒。
+     *
+     * 快讯只读取当前确定性行情与账户状态，不会反过来改变价格，也不接入
+     * 真实资讯；相同时间与账户状态下生成的内容完全一致。
+     */
+    fun marketNews(now: Long): List<MarketNews> {
+        val items = ArrayList<MarketNews>()
+        cbEvents.values.sortedBy { it.deadlineDay }.forEach { event ->
+            val asset = StockAsset.fromId(event.assetId) ?: return@forEach
+            val held = quantity(asset)
+            val deadline = formatBeijingDate(event.deadlineDay)
+            val body = buildString {
+                when (event.kind) {
+                    CbEventKind.REDEEM -> {
+                        append("转股价值近 30 个交易日中已有 15 日达到 130 元以上，")
+                        append("公司宣布按 ${asset.priceText(event.price)} 元/张提前赎回。")
+                        append("最后交易日 $deadline 收盘，未卖出或转股的持仓将被强制赎回。")
+                    }
+                    CbEventKind.PUT -> {
+                        append("转股价值持续低于 70 元，持有人可在 $deadline 收盘前")
+                        append("按 ${asset.priceText(event.price)} 元/张申报回售。")
+                    }
+                }
+                if (held > 0) {
+                    append("你持有 $held 张。")
+                    asset.conversionValue(now)?.let { value ->
+                        append("当前转股价值约 ${asset.priceText(value)} 元/张。")
+                    }
+                }
+            }
+            items += MarketNews(
+                id = "cb_${event.assetId}_${event.kind.name}",
+                title = "${asset.displayName}${event.kind.label}公告",
+                body = body,
+                tone = if (event.kind == CbEventKind.REDEEM) {
+                    NewsTone.NEGATIVE
+                } else {
+                    NewsTone.POSITIVE
+                },
+            )
+        }
+        holdings.values
+            .mapNotNull { holding ->
+                val asset = StockAsset.fromId(holding.assetId) ?: return@mapNotNull null
+                val change = asset.changePercent(now)
+                if (Math.abs(change) < 0.03) return@mapNotNull null
+                Triple(asset, change, holding)
+            }
+            .sortedByDescending { Math.abs(it.second) }
+            .take(2)
+            .forEach { (asset, change, holding) ->
+                val price = asset.priceAt(now)
+                items += MarketNews(
+                    id = "move_${asset.id}",
+                    title = "${asset.displayName}${if (change > 0) "盘中走强" else "盘中走弱"}",
+                    body = "现价 ${asset.priceText(price)} 金币，较昨收 ${formatPercent(change)}。" +
+                        "持仓 ${holding.quantity}${asset.unit}，浮动 " +
+                        "${formatSignedCoins(holding.unrealizedPnl(asset, price))} 金币。",
+                    tone = if (change > 0) NewsTone.POSITIVE else NewsTone.NEGATIVE,
+                )
+            }
+        holdings.values.forEach { holding ->
+            val asset = StockAsset.fromId(holding.assetId) ?: return@forEach
+            if (!asset.isConvertible || cbEvents.containsKey(asset.id)) return@forEach
+            val status = asset.cbStatus(now) ?: return@forEach
+            items += MarketNews(
+                id = "cb_value_${asset.id}",
+                title = "${asset.displayName}转股价值跟踪",
+                body = "转股价值 ${asset.priceText(status.conversionValue)} 元/张，" +
+                    "转债现价 ${asset.priceText(status.bondPrice)} 元，溢价率 " +
+                    formatPercent(status.premiumPercent) + "；最近 30 个交易日中 " +
+                    "${status.redeemHits} 日达到强赎线、${status.putHits} 日低于回售线。",
+                tone = when {
+                    status.premiumPercent <= -1.0 -> NewsTone.POSITIVE
+                    status.premiumPercent >= 20.0 -> NewsTone.NEGATIVE
+                    else -> NewsTone.NEUTRAL
+                },
+            )
+        }
+        val changes = StockAsset.entries.map { it to it.changePercent(now) }
+        if (changes.isNotEmpty()) {
+            val average = changes.sumOf { it.second } / changes.size
+            val leader = changes.maxByOrNull { it.second }
+            val lagger = changes.minByOrNull { it.second }
+            items += MarketNews(
+                id = "market",
+                title = "模拟市场概况",
+                body = buildString {
+                    append("覆盖 ${changes.size} 个品种，平均 ${formatPercent(average)}")
+                    leader?.let { append("；${it.first.displayName} 领涨 ${formatPercent(it.second)}") }
+                    lagger?.let { append("；${it.first.displayName} 领跌 ${formatPercent(it.second)}") }
+                    append("。快讯由模拟行情生成，不接入真实资讯。")
+                },
+                tone = if (average > 0) {
+                    NewsTone.POSITIVE
+                } else if (average < 0) {
+                    NewsTone.NEGATIVE
+                } else {
+                    NewsTone.NEUTRAL
+                },
+            )
+        }
+        val reminders = ArrayList<String>()
+        holdings.values.forEach { holding ->
+            val asset = StockAsset.fromId(holding.assetId) ?: return@forEach
+            when {
+                asset.isOption && !asset.optionExpired(now) ->
+                    reminders += "${asset.displayName} 合约将在 " +
+                        "${formatBeijingDate(beijingDayIndex(asset.optionExpiryAt(now)))} 到期"
+                asset.isFutures ->
+                    reminders += "${asset.displayName} 当前 " +
+                        "${asset.futuresContractAt(now).month} 合约将在 " +
+                        "${formatBeijingDate(asset.futuresContractAt(now).expiryDay)} 交割"
+                asset.isRepo && holding.openedDay > 0L ->
+                    reminders += "${asset.displayName} ${holding.quantity} 份将在 " +
+                        "${formatBeijingDate(asset.repoMaturityDay(holding.openedDay))} 到期"
+            }
+        }
+        if (reminders.isNotEmpty()) {
+            items += MarketNews(
+                id = "reminders",
+                title = "持仓到期提醒",
+                body = reminders.joinToString("；") + "，请留意自动结算结果。",
+            )
+        }
+        return items
+    }
+
     fun marketValue(now: Long): Int =
         holdings.values.sumOf { holding ->
             val asset = StockAsset.fromId(holding.assetId) ?: return@sumOf 0
@@ -3681,6 +4241,30 @@ internal const val MAX_EQUITY_POINTS = 120
 /** 自选股数量上限。 */
 internal const val MAX_WATCHLIST = 50
 
+/** 可转债强赎线：转股价值不低于该水平。 */
+internal const val CB_REDEEM_LEVEL = 130.0
+
+/** 可转债回售线：转股价值不高于该水平。 */
+internal const val CB_PUT_LEVEL = 70.0
+
+/** 条款观察窗口：最近 30 个交易日。 */
+internal const val CB_WINDOW_TRADING_DAYS = 30
+
+/** 触发公告所需的满足天数：30 个交易日中至少 15 日。 */
+internal const val CB_TRIGGER_TRADING_DAYS = 15
+
+/** 公告期：自公告日起 10 个交易日。 */
+internal const val CB_NOTICE_TRADING_DAYS = 10
+
+/** 强赎兑付价（元/张）。 */
+internal const val CB_REDEEM_PRICE = 100.8
+
+/** 回售兑付价（元/张）。 */
+internal const val CB_PUT_PRICE = 100.8
+
+/** 同一只转债两次公告之间的最短间隔（自然日），避免回售窗口连续刷屏。 */
+internal const val CB_EVENT_COOLDOWN_DAYS = 30L
+
 /** 佣金；金额越大越接近千分之一，单笔最低 [MIN_TRADE_FEE] 金币。 */
 internal fun tradeFee(amount: Int): Int {
     if (amount <= 0) return 0
@@ -3758,6 +4342,14 @@ private fun weekIndexOf(dayIndex: Long): Long =
 internal fun formatClock(timeMillis: Long): String {
     val minutes = beijingMinuteOfDay(timeMillis)
     return String.format(Locale.US, "%02d:%02d", minutes / 60, minutes % 60)
+}
+
+/** 北京时间日期，格式为 yyyy-MM-dd。 */
+internal fun formatBeijingDate(dayIndex: Long): String {
+    val year = beijingYearOf(dayIndex)
+    val month = beijingMonthOf(dayIndex)
+    val dayOfMonth = (dayIndex - beijingDayIndexAt(year, month, 1)).toInt() + 1
+    return String.format(Locale.US, "%d-%02d-%02d", year, month + 1, dayOfMonth)
 }
 
 /** 把毫秒差格式化成「1 小时 30 分」这样的倒计时文本。 */

@@ -3,6 +3,7 @@ package com.al.jmsearcher.tools.entertainment.stock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -2345,6 +2346,169 @@ class StockModelsTest {
         assertEquals(1_000, result.debtWrittenOff)
     }
 
+    @Test
+    fun `转债转股按面值换股并返还零股现金`() {
+        val bond = StockAsset.CB_SPRING
+        val stock = bond.conversionUnderlying!!
+        val price = bond.priceAt(TEST_NOW)
+        val bought = StockState()
+            .buy(bond, quantity = 10, price = price, availableCoins = 100_000, timeMillis = TEST_NOW)
+            .state
+        val result = bought.convertBond(bond, quantity = 10, timeMillis = TEST_NOW)
+
+        assertTrue(result.executed)
+        assertEquals(10, result.bonds)
+        assertEquals(69, result.shares)
+        assertEquals(
+            bond.conversionRemainderCash(10, stock.priceAt(TEST_NOW)),
+            result.cash,
+        )
+        val next = result.state!!
+        assertNull(next.holding(bond))
+        val converted = next.holding(stock)!!
+        assertEquals(69, converted.quantity)
+        // 转出的正股按 T+1 处理，当天不能卖出。
+        assertEquals(0, converted.sellable(stock, beijingDayIndex(TEST_NOW)))
+        assertTrue(next.history.first().note.contains("转股"))
+    }
+
+    @Test
+    fun `转债整数倍换股不受浮点误差影响`() {
+        // 1800 / 14.4 与 3300 / 13.2 都应是整数股，不能因浮点误差少算 1 股。
+        assertEquals(125, StockAsset.CB_SPRING.conversionShares(18))
+        assertEquals(250, StockAsset.CB_SEA.conversionShares(33))
+        assertEquals(0, StockAsset.CB_SPRING.conversionRemainderCash(18, 18.6))
+        assertEquals(0, StockAsset.CB_SEA.conversionRemainderCash(33, 9.3))
+    }
+
+    @Test
+    fun `转债转股数量超过持仓时按持仓上限处理`() {
+        val bond = StockAsset.CB_SPRING
+        val state = StockState()
+            .buy(
+                bond,
+                quantity = 10,
+                price = bond.priceAt(TEST_NOW),
+                availableCoins = 100_000,
+                timeMillis = TEST_NOW,
+            )
+            .state
+        val result = state.convertBond(bond, quantity = 999, timeMillis = TEST_NOW)
+
+        assertTrue(result.executed)
+        assertEquals(10, result.bonds)
+        assertNull(result.state!!.holding(bond))
+    }
+
+    @Test
+    fun `转债触发强赎后按公告价自动兑付`() {
+        val bond = StockAsset.CB_SPRING
+        val day = findCbDay(bond, redeem = true)
+        val now = beijingClose(day)
+        val bought = StockState()
+            .buy(
+                bond,
+                quantity = 10,
+                price = bond.priceAt(now),
+                availableCoins = 100_000,
+                timeMillis = now,
+            )
+            .state
+        val announced = bought.settleCbEvents(now)
+
+        assertTrue(announced.changed)
+        val event = announced.state.cbEvents[bond.id]!!
+        assertEquals(CbEventKind.REDEEM, event.kind)
+        assertEquals(day, event.announcedDay)
+        assertEquals(1, announced.notices.size)
+
+        val redeemed = announced.state.settleCbEvents(bond.cbDeadlineClose(event.deadlineDay))
+
+        assertTrue(redeemed.changed)
+        assertEquals(1_008, redeemed.cashDelta)
+        assertNull(redeemed.state.holding(bond))
+        assertTrue(redeemed.state.cbEvents.isEmpty())
+        assertEquals("强赎自动赎回", redeemed.state.history.first().note)
+    }
+
+    @Test
+    fun `回售窗口内可手动回售且过期作废`() {
+        val bond = StockAsset.CB_SEA
+        val day = findCbDay(bond, redeem = false)
+        val now = beijingClose(day)
+        val bought = StockState()
+            .buy(
+                bond,
+                quantity = 10,
+                price = bond.priceAt(now),
+                availableCoins = 100_000,
+                timeMillis = now,
+            )
+            .state
+        val announced = bought.settleCbEvents(now)
+        val event = announced.state.cbEvents[bond.id]!!
+
+        assertEquals(CbEventKind.PUT, event.kind)
+        val put = announced.state.putBackBond(bond, now + MINUTE)
+        assertTrue(put.executed)
+        assertEquals(1_008, put.proceeds)
+        assertNull(put.state!!.holding(bond))
+        assertTrue(put.state!!.cbEvents.isEmpty())
+
+        // 回售窗口结束仍未申报：公告失效、持仓保留，冷却期内不重复公告。
+        val expired = announced.state.settleCbEvents(bond.cbDeadlineClose(event.deadlineDay))
+        assertTrue(expired.changed)
+        assertNotNull(expired.state.holding(bond))
+        assertTrue(expired.state.cbEvents.isEmpty())
+        assertTrue(expired.notices.isEmpty())
+    }
+
+    @Test
+    fun `转债公告与冷却日可存档往返`() {
+        val state = StockState(
+            cbEvents = mapOf(
+                "cb_spring" to CbEvent(
+                    assetId = "cb_spring",
+                    kind = CbEventKind.REDEEM,
+                    announcedDay = 100L,
+                    deadlineDay = 114L,
+                    price = CB_REDEEM_PRICE,
+                ),
+            ),
+            cbCheckDay = 100L,
+            cbCooldown = mapOf("cb_sea" to 90L),
+        )
+        val decoded = decodeStockState(encodeStockState(state))
+
+        assertEquals(state.cbEvents, decoded.cbEvents)
+        assertEquals(100L, decoded.cbCheckDay)
+        assertEquals(state.cbCooldown, decoded.cbCooldown)
+    }
+
+    @Test
+    fun `市场快讯包含转债公告与市场概览且不改变状态`() {
+        val bond = StockAsset.CB_SEA
+        val day = findCbDay(bond, redeem = false)
+        val now = beijingClose(day)
+        val state = StockState()
+            .buy(
+                bond,
+                quantity = 10,
+                price = bond.priceAt(now),
+                availableCoins = 100_000,
+                timeMillis = now,
+            )
+            .state
+        val announced = state.settleCbEvents(now).state
+        val news = announced.marketNews(now)
+
+        assertTrue(news.any { it.title.contains("回售公告") })
+        assertTrue(news.any { it.id == "market" })
+        assertFalse(news.any { it.title.contains("转股价值跟踪") })
+        // 同一时间与账户状态下生成的内容完全一致。
+        assertEquals(news, announced.marketNews(now))
+    }
+
     private fun order(
         isBuy: Boolean,
         quantity: Int,
@@ -2390,6 +2554,18 @@ class StockModelsTest {
 
         /** 北京时间第 [day] 天 15:00 收盘。 */
         fun beijingClose(day: Long): Long = day * DAY_MILLIS - 8 * HOUR + 15 * HOUR
+
+        /** 从 [TEST_NOW] 起找一个收盘后满足强赎或回售条件的交易日。 */
+        fun findCbDay(target: StockAsset, redeem: Boolean): Long {
+            val base = beijingDayIndex(TEST_NOW)
+            for (offset in 0..3_000) {
+                val day = base + offset
+                if (target.exchange.closedOn(day)) continue
+                val status = target.cbStatus(beijingClose(day)) ?: continue
+                if (if (redeem) status.redeemMet else status.putMet) return day
+            }
+            throw AssertionError("3000 天内没有找到 ${target.id} 的转债触发日")
+        }
 
         /** 从 [TEST_NOW] 起往后找一个确定会发生临时停牌的交易日。 */
         fun findHalt(target: StockAsset): TradingHalt {

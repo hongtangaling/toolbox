@@ -136,6 +136,20 @@ internal fun encodeStockState(state: StockState): String {
             },
         )
     }
+    val cbEvents = JSONArray()
+    state.cbEvents.values.forEach { event ->
+        cbEvents.put(
+            JSONObject().apply {
+                put("asset", event.assetId)
+                put("kind", event.kind.name)
+                put("announced", event.announcedDay)
+                put("deadline", event.deadlineDay)
+                put("price", event.price)
+            },
+        )
+    }
+    val cbCooldown = JSONObject()
+    state.cbCooldown.forEach { (id, day) -> cbCooldown.put(id, day) }
     return JSONObject().apply {
         put("trades", state.trades)
         put("realizedCoins", state.realizedCoins)
@@ -152,6 +166,9 @@ internal fun encodeStockState(state: StockState): String {
         if (equity.length() > 0) put("equity", equity)
         if (state.winTrades > 0) put("winTrades", state.winTrades)
         if (state.lossTrades > 0) put("lossTrades", state.lossTrades)
+        if (cbEvents.length() > 0) put("cbEvents", cbEvents)
+        if (state.cbCheckDay > 0L) put("cbCheckDay", state.cbCheckDay)
+        if (cbCooldown.length() > 0) put("cbCooldown", cbCooldown)
     }.toString()
 }
 
@@ -292,6 +309,40 @@ internal fun decodeStockState(raw: String?): StockState {
                 equity += EquityPoint(day, total.coerceAtLeast(0))
             }
         }
+        val cbEvents = LinkedHashMap<String, CbEvent>()
+        val cbEventArray = json.optJSONArray("cbEvents")
+        if (cbEventArray != null) {
+            for (index in 0 until cbEventArray.length()) {
+                val item = cbEventArray.optJSONObject(index) ?: continue
+                val asset = StockAsset.fromId(item.optString("asset")) ?: continue
+                if (!asset.isConvertible) continue
+                val kind = runCatching {
+                    CbEventKind.valueOf(item.optString("kind"))
+                }.getOrNull() ?: continue
+                val announcedDay = item.optLong("announced", 0L)
+                val deadlineDay = item.optLong("deadline", 0L)
+                val price = item.optDouble("price", 0.0)
+                if (announcedDay <= 0L || deadlineDay <= announcedDay || price <= 0.0) {
+                    continue
+                }
+                cbEvents[asset.id] = CbEvent(
+                    assetId = asset.id,
+                    kind = kind,
+                    announcedDay = announcedDay,
+                    deadlineDay = deadlineDay,
+                    price = price,
+                )
+            }
+        }
+        val cbCooldown = LinkedHashMap<String, Long>()
+        val cbCooldownObject = json.optJSONObject("cbCooldown")
+        if (cbCooldownObject != null) {
+            cbCooldownObject.keys().forEach { id ->
+                if (StockAsset.fromId(id)?.isConvertible != true) return@forEach
+                val day = cbCooldownObject.optLong(id, 0L)
+                if (day > 0L) cbCooldown[id] = day
+            }
+        }
         val marginDebt = json.optInt("marginDebt", 0).coerceAtLeast(0)
         StockState(
             holdings = holdings,
@@ -313,6 +364,9 @@ internal fun decodeStockState(raw: String?): StockState {
             equity = equity.sortedBy { it.day }.takeLast(MAX_EQUITY_POINTS),
             winTrades = json.optInt("winTrades", 0).coerceAtLeast(0),
             lossTrades = json.optInt("lossTrades", 0).coerceAtLeast(0),
+            cbEvents = cbEvents,
+            cbCheckDay = json.optLong("cbCheckDay", 0L).coerceAtLeast(0L),
+            cbCooldown = cbCooldown,
         )
     }.getOrDefault(StockState())
 }

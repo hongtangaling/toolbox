@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Star
@@ -148,6 +149,8 @@ object StockTool : Tool {
         var marketSort by remember { mutableStateOf(MarketSort.DEFAULT) }
         var showReport by remember { mutableStateOf(false) }
         var showReset by remember { mutableStateOf(false) }
+        var convertTarget by remember { mutableStateOf<StockAsset?>(null) }
+        var putTarget by remember { mutableStateOf<StockAsset?>(null) }
         var lastEquityMinute by remember { mutableLongStateOf(0L) }
         // 存档写入串行化：撮合、撤单和手动交易可能在同一秒内先后发生。
         val stockMutex = remember { Mutex() }
@@ -248,6 +251,57 @@ object StockTool : Tool {
                 } else {
                     ToastKind.SUCCESS
                 },
+            )
+        }
+
+        /** 按 [quantity] 张把转债转成正股；零股零头折成现金退到可用资金。 */
+        fun convertBond(asset: StockAsset, quantity: Int) {
+            val state = stockState
+            if (state == null) {
+                showToast("账户还没加载好，请稍后再试", ToastKind.WARNING)
+                return
+            }
+            val result = state.convertBond(asset, quantity, System.currentTimeMillis())
+            val next = result.state
+            if (!result.executed || next == null) {
+                showToast("转股失败：没有可转股的数量，或不足 1 股", ToastKind.WARNING)
+                return
+            }
+            stockState = next
+            persistStock()
+            applyCashDelta(result.cash)
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            val stock = asset.conversionUnderlying
+            val unit = stock?.unit ?: "股"
+            showToast(
+                "转股成功：${result.bonds} 张${asset.displayName} → " +
+                    "${result.shares}$unit${stock?.displayName ?: ""}" +
+                    if (result.cash > 0) "，零股现金 ${result.cash} 金币" else "",
+                ToastKind.SUCCESS,
+            )
+        }
+
+        /** 在回售窗口内把全部持仓按公告价回售。 */
+        fun putBackBond(asset: StockAsset) {
+            val state = stockState
+            if (state == null) {
+                showToast("账户还没加载好，请稍后再试", ToastKind.WARNING)
+                return
+            }
+            val result = state.putBackBond(asset, System.currentTimeMillis())
+            val next = result.state
+            if (!result.executed || next == null) {
+                showToast("回售失败：公告已过期或没有可回售的持仓", ToastKind.WARNING)
+                return
+            }
+            stockState = next
+            persistStock()
+            applyCashDelta(result.proceeds)
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            showToast(
+                "${asset.displayName} ${result.quantity} 张已回售，" +
+                    "到账 ${result.proceeds} 金币",
+                ToastKind.SUCCESS,
             )
         }
 
@@ -358,6 +412,30 @@ object StockTool : Tool {
                         }
                     }
                     messages += "融券除权：" + parts.joinToString("；")
+                }
+            }
+            val cb = state.settleCbEvents(time)
+            if (cb.changed) {
+                state = cb.state
+                cashDelta += cb.cashDelta
+                cb.notices.forEach { item ->
+                    val asset = StockAsset.fromId(item.assetId)
+                    val name = asset?.displayName ?: item.assetId
+                    val deadline = formatBeijingDate(item.deadlineDay)
+                    messages += if (item.kind == CbEventKind.REDEEM) {
+                        "$name 触发强赎：$deadline 收盘按 ${asset?.priceText(item.price) ?: item.price}" +
+                            " 元/张赎回，请在此之前卖出或转股"
+                    } else {
+                        "$name 触发回售：$deadline 收盘前可按 " +
+                            "${asset?.priceText(item.price) ?: item.price} 元/张回售"
+                    }
+                }
+                cb.redemptions.forEach { item ->
+                    val asset = StockAsset.fromId(item.assetId)
+                    val name = asset?.displayName ?: item.assetId
+                    messages += "$name ${item.quantity}张 已按 " +
+                        "${asset?.priceText(item.price) ?: item.price} 元/张强赎，" +
+                        "到账 ${item.proceeds} 金币"
                 }
             }
             val available = (coins ?: 0) + cashDelta
@@ -1005,6 +1083,8 @@ object StockTool : Tool {
                             showRepay = true
                         }
                     },
+                    onRequestConvertBond = { asset -> convertTarget = asset },
+                    onRequestPutBond = { asset -> putTarget = asset },
                 )
             }
 
@@ -1099,6 +1179,22 @@ object StockTool : Tool {
                                 "保护价（涨停价，无涨跌停品种加 10% 缓冲）冻结资金，成交" +
                                 "后退回差额。条件单同样当日有效，收盘未触发自动撤单；" +
                                 "离开应用期间的行情会补算。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "可转债：转债可按面值 100 元/张除以转股价换成正股，" +
+                                "不足 1 股的部分按正股现价折现；转股免费，正股 T+1。" +
+                                "转股价值 = 100 / 转股价 × 正股价。最近 30 个交易日中" +
+                                "有 15 日转股价值达到 130 元以上时，公司会发布强赎公告，" +
+                                "10 个交易日后按 100.8 元/张强制赎回；有 15 日低于 70 元" +
+                                "时发布回售公告，可在截止前按 100.8 元/张回售。公告只针对" +
+                                "持仓中的转债，新闻卡片会同步提示。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "市场快讯：根据模拟行情与账户状态确定性生成，包含转债公告、" +
+                                "持仓异动、转股价值跟踪、市场概览与到期提醒。快讯只作信息" +
+                                "展示，不接入真实资讯，也不会改变价格，不构成投资建议。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -1202,6 +1298,72 @@ object StockTool : Tool {
                     onConfirm = {
                         showReset = false
                         resetAccount()
+                    },
+                )
+            }
+        }
+
+        convertTarget?.let { asset ->
+            val state = stockState
+            val holding = state?.holding(asset)
+            if (state != null && holding != null && holding.quantity > 0) {
+                BondConvertDialog(
+                    asset = asset,
+                    holding = holding,
+                    now = now,
+                    onDismiss = { convertTarget = null },
+                    onConfirm = { quantity ->
+                        convertTarget = null
+                        convertBond(asset, quantity)
+                    },
+                )
+            }
+        }
+
+        putTarget?.let { asset ->
+            val state = stockState
+            val event = state?.cbEvents?.get(asset.id)
+            val holding = state?.holding(asset)
+            if (state != null && event != null && event.kind == CbEventKind.PUT &&
+                holding != null && holding.quantity > 0
+            ) {
+                val proceeds = (event.price * holding.quantity).roundToInt()
+                AlertDialog(
+                    onDismissRequest = { putTarget = null },
+                    title = { Text("确认回售") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "${asset.displayName} ${holding.quantity} 张将按 " +
+                                    "${asset.priceText(event.price)} 元/张回售给发行方，" +
+                                    "预计到账 $proceeds 金币。",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                text = "回售申报截止 ${formatBeijingDate(event.deadlineDay)} " +
+                                    "收盘，提交后无法撤销。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "此为纯模拟操作，不涉及真实证券账户或真实资金。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                putTarget = null
+                                putBackBond(asset)
+                            },
+                        ) {
+                            Text("确认回售")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { putTarget = null }) { Text("取消") }
                     },
                 )
             }
@@ -1441,6 +1603,8 @@ private fun StockContent(
     onRequestShortSell: () -> Unit,
     onRequestCoverShort: (StockAsset) -> Unit,
     onRequestRepayMargin: () -> Unit,
+    onRequestConvertBond: (StockAsset) -> Unit,
+    onRequestPutBond: (StockAsset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val marketValue = state.marketValue(now)
@@ -1487,6 +1651,7 @@ private fun StockContent(
             history = state.history,
             coins = coins,
             frozenSell = state.frozenSellQuantity(selectedAsset.id),
+            cbEvent = state.cbEvents[selectedAsset.id],
             onRequestBuy = onRequestBuy,
             onRequestSell = onRequestSell,
             onRequestLimitBuy = onRequestLimitBuy,
@@ -1496,7 +1661,10 @@ private fun StockContent(
             onRequestMarginBuy = onRequestMarginBuy,
             onRequestShortSell = onRequestShortSell,
             onRequestCoverShort = { onRequestCoverShort(selectedAsset) },
+            onRequestConvertBond = { onRequestConvertBond(selectedAsset) },
+            onRequestPutBond = { onRequestPutBond(selectedAsset) },
         )
+        MarketNewsCard(news = state.marketNews(now))
         CategoryFilter(
             selected = category,
             watchOnly = watchOnly,
@@ -1858,6 +2026,7 @@ private fun AssetDetailCard(
     history: List<StockTrade>,
     coins: Int,
     frozenSell: Int,
+    cbEvent: CbEvent?,
     onRequestBuy: (Int) -> Unit,
     onRequestSell: (Int) -> Unit,
     onRequestLimitBuy: (Double?) -> Unit,
@@ -1867,6 +2036,8 @@ private fun AssetDetailCard(
     onRequestMarginBuy: () -> Unit,
     onRequestShortSell: () -> Unit,
     onRequestCoverShort: () -> Unit,
+    onRequestConvertBond: () -> Unit,
+    onRequestPutBond: () -> Unit,
 ) {
     val price = asset.priceAt(now)
     val change = asset.changePercent(now)
@@ -2172,6 +2343,111 @@ private fun AssetDetailCard(
                 )
             }
 
+            if (asset.isConvertible) {
+                val status = asset.cbStatus(now)
+                val stock = asset.conversionUnderlying
+                val convertible = holding != null && holding.quantity > 0
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "可转债条款",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = GOLD_COLOR,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "转股价 ${String.format(Locale.US, "%.2f", asset.conversionPrice)} 元/股",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (status != null) {
+                            Text(
+                                text = "正股 ${stock?.displayName ?: "-"} " +
+                                    "${stock?.priceText(stock.priceAt(now)) ?: "-"} 金币 · " +
+                                    "转股价值 ${String.format(Locale.US, "%.2f", status.conversionValue)} 元/张 · " +
+                                    "溢价率 ${formatPercent(status.premiumPercent)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "近 30 个交易日：${status.redeemHits} 日达到强赎线（130%），" +
+                                    "${status.putHits} 日低于回售线（70%）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (cbEvent != null) {
+                            val deadline = formatBeijingDate(cbEvent.deadlineDay)
+                            Text(
+                                text = if (cbEvent.kind == CbEventKind.REDEEM) {
+                                    "强赎公告：$deadline 收盘按 " +
+                                        "${asset.priceText(cbEvent.price)} 元/张赎回；" +
+                                        "未卖出或转股的持仓将被自动赎回。"
+                                } else {
+                                    "回售公告：$deadline 收盘前可按 " +
+                                        "${asset.priceText(cbEvent.price)} 元/张回售，过期作废。"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (cbEvent.kind == CbEventKind.REDEEM) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    GOLD_COLOR
+                                },
+                            )
+                        }
+                        if (convertible) {
+                            val shares = asset.conversionShares(quantity)
+                            val cash = asset.conversionRemainderCash(
+                                quantity,
+                                stock?.priceAt(now) ?: 0.0,
+                            )
+                            Text(
+                                text = "持有 $quantity 张，全部转股可得 $shares" +
+                                    "${stock?.unit ?: "股"}" +
+                                    if (cash > 0) "，零股现金 $cash 金币" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = onRequestConvertBond,
+                                    enabled = shares > 0,
+                                    contentPadding = compactPadding,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("转股", style = MaterialTheme.typography.labelMedium)
+                                }
+                                if (cbEvent?.kind == CbEventKind.PUT) {
+                                    Button(
+                                        onClick = onRequestPutBond,
+                                        contentPadding = compactPadding,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("全部回售", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "买入后可在公告期内把转债按面值换成" +
+                                    "${stock?.displayName ?: "正股"}；不足 1 股的部分按正股价折现。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
             if (asset.isOption && holding != null && holding.expiry > 0L) {
                 Text(
                     text = "本张合约到期 ${formatOrderDeadline(holding.expiry)}，" +
@@ -2417,6 +2693,81 @@ private fun AssetDetailCard(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 市场快讯卡片：转债公告、持仓异动、估值跟踪与到期提醒。
+ *
+ * 快讯由当前模拟行情与账户状态确定性生成，只作信息展示，不接入真实资讯，
+ * 也不会反过来影响价格。
+ */
+@Composable
+private fun MarketNewsCard(news: List<MarketNews>) {
+    if (news.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    val shown = if (expanded) news else news.take(3)
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.Newspaper,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "市场快讯",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "模拟资讯",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            shown.forEach { item ->
+                val tint = when (item.tone) {
+                    NewsTone.POSITIVE -> UP_COLOR
+                    NewsTone.NEGATIVE -> DOWN_COLOR
+                    NewsTone.NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tint,
+                    )
+                    Text(
+                        text = item.body,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (news.size > 3) {
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(
+                        text = if (expanded) "收起" else "展开全部 ${news.size} 条",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
             }
         }
@@ -3901,6 +4252,99 @@ private fun ResetAccountDialog(
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text("确认清空", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/**
+ * 转债转股对话框：按张数申报，实时展示可换股数与零股现金。
+ *
+ * 转股不经过盘口撮合，也不收佣金；转出的正股按现有交易规则计算成本与
+ * T+1 可卖数量。
+ */
+@Composable
+private fun BondConvertDialog(
+    asset: StockAsset,
+    holding: StockHolding,
+    now: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    val stock = asset.conversionUnderlying
+    val maxBonds = holding.quantity
+    var quantityText by remember(asset.id, holding.quantity) {
+        mutableStateOf(maxBonds.toString())
+    }
+    val quantity = quantityText.toIntOrNull()?.coerceIn(0, maxBonds) ?: 0
+    val shares = asset.conversionShares(quantity)
+    val cash = asset.conversionRemainderCash(quantity, stock?.priceAt(now) ?: 0.0)
+    val valid = quantity > 0 && shares > 0
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${asset.displayName}转股") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "转股价 " +
+                        String.format(Locale.US, "%.2f", asset.conversionPrice) +
+                        " 元/股 · 正股 ${stock?.displayName ?: "-"} 现价 " +
+                        (stock?.priceText(stock.priceAt(now)) ?: "-") + " 金币",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = quantityText,
+                    onValueChange = { input ->
+                        quantityText = input.filter(Char::isDigit).take(6)
+                    },
+                    label = { Text("转股数量（张）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    onClick = { quantityText = maxBonds.toString() },
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(
+                        text = "全部 $maxBonds 张（可转 ${asset.conversionShares(maxBonds)}" +
+                            "${stock?.unit ?: "股"}）",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                if (valid) {
+                    OrderRow("预计换股", "$shares${stock?.unit ?: "股"}")
+                    if (cash > 0) OrderRow("零股现金", "$cash 金币")
+                    OrderRow(
+                        label = "转股价值",
+                        value = "约 " + String.format(
+                            Locale.US,
+                            "%.2f",
+                            (100.0 / asset.conversionPrice) * (stock?.priceAt(now) ?: 0.0),
+                        ) + " 元/张",
+                        strong = true,
+                    )
+                } else if (quantity > 0) {
+                    Text(
+                        text = "当前数量不足 1 股，请增加转股张数。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Text(
+                    text = "转股免费、不收佣金；转出的正股按 T+1 规则，下一交易日才能卖出。" +
+                        "不足 1 股的部分按正股现价折成现金。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(quantity) }, enabled = valid) {
+                Text("确认转股")
             }
         },
         dismissButton = {
