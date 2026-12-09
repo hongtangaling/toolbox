@@ -777,6 +777,8 @@ class StockModelsTest {
                     quantity = 2,
                     avgPrice = 0.12,
                     expiry = call.optionExpiryAt(TEST_NOW),
+                    openedDay = 19_700L,
+                    dividendDay = 19_710L,
                 ),
             ),
             history = listOf(
@@ -997,6 +999,119 @@ class StockModelsTest {
         assertEquals(asset.priceAt(closed), ticks.first().price, 0.0)
     }
 
+    @Test
+    fun `除权日价格向下跳空且累计分红只增一次`() {
+        val exDay = asset.exDividendDay(2026)
+        val perShare = asset.dividendPerShare
+        assertTrue(perShare > 0.0)
+
+        val before = beijingNoon(exDay - 1)
+        val after = beijingNoon(exDay)
+        assertEquals(
+            perShare,
+            asset.cumulativeDividend(after) - asset.cumulativeDividend(before),
+            1e-9,
+        )
+        // 除权日当天按昨收计算会出现向下的分红缺口。
+        val open = asset.priceAt(beijingMorning(exDay))
+        val prevClose = asset.previousClosePrice(beijingMorning(exDay))
+        assertTrue("除权日开盘价应低于昨收", open < prevClose)
+    }
+
+    @Test
+    fun `除权日按持仓派发现金且只派一次`() {
+        val exDay = asset.exDividendDay(2026)
+        val time = beijingNoon(exDay)
+        val holding = StockHolding(
+            assetId = asset.id,
+            quantity = 100,
+            avgPrice = 18.0,
+            openedDay = exDay - 30,
+        )
+        val first = StockState(holdings = mapOf(asset.id to holding)).settleDividends(time)
+        assertTrue(first.changed)
+        assertEquals(
+            (asset.dividendPerShare * 100).roundToInt(),
+            first.cashDelta,
+        )
+        assertEquals(1, first.payments.size)
+        assertEquals("现金分红", first.state.history.first().note)
+        assertEquals(exDay, first.state.holdings.getValue(asset.id).dividendDay)
+
+        val second = first.state.settleDividends(time)
+        assertFalse(second.changed)
+        assertEquals(0, second.cashDelta)
+    }
+
+    @Test
+    fun `错过多年的除权日会一并补发`() {
+        val last = asset.exDividendDay(2026)
+        val time = beijingNoon(last)
+        val holding = StockHolding(
+            assetId = asset.id,
+            quantity = 100,
+            avgPrice = 18.0,
+            openedDay = 0L,
+        )
+        val settle = StockState(holdings = mapOf(asset.id to holding)).settleDividends(time)
+        assertTrue(settle.changed)
+        // 2025 与 2026 两次除权日都应补发，但合计成一笔提示。
+        assertEquals(1, settle.payments.size)
+        assertEquals(last, settle.payments.first().exDay)
+        assertEquals(
+            2 * (asset.dividendPerShare * 100).roundToInt(),
+            settle.cashDelta,
+        )
+        assertEquals(
+            2,
+            settle.state.history.count { it.note == "现金分红" },
+        )
+        assertEquals(last, settle.state.holdings.getValue(asset.id).dividendDay)
+    }
+
+    @Test
+    fun `除权日当天买入不参与分红`() {
+        val exDay = asset.exDividendDay(2026)
+        val time = beijingNoon(exDay)
+        val bought = StockState().buy(
+            asset = asset,
+            quantity = 10,
+            price = asset.priceAt(time),
+            availableCoins = Int.MAX_VALUE,
+            timeMillis = time,
+        )
+        assertTrue(bought.executed)
+        assertEquals(exDay, bought.state.holdings.getValue(asset.id).openedDay)
+
+        val settle = bought.state.settleDividends(time)
+        assertFalse(settle.changed)
+        assertEquals(0, settle.cashDelta)
+    }
+
+    @Test
+    fun `可转债与期权没有现金分红`() {
+        val bond = StockAsset.CB_SPRING
+        val call = StockAsset.OPT_CALL_410
+        assertFalse(bond.paysDividend)
+        assertFalse(call.paysDividend)
+        assertNull(bond.latestExDividendDay(beijingDayIndex(TEST_NOW) + 10_000))
+        assertEquals(0.0, bond.cumulativeDividend(TEST_NOW + 400 * DAY_MILLIS), 0.0)
+
+        val state = StockState(
+            holdings = mapOf(
+                bond.id to StockHolding(
+                    assetId = bond.id,
+                    quantity = 10,
+                    avgPrice = 118.0,
+                    openedDay = 0L,
+                ),
+            ),
+        )
+        val settle = state.settleDividends(TEST_NOW + 400 * DAY_MILLIS)
+        assertFalse(settle.changed)
+        assertEquals(0, settle.cashDelta)
+    }
+
     private fun order(
         isBuy: Boolean,
         quantity: Int,
@@ -1027,5 +1142,11 @@ class StockModelsTest {
             TEST_NOW + day * DAY_MILLIS +
                 (hour - 10) * HOUR +
                 minute * MINUTE
+
+        /** 北京时间第 [day] 天中午 12:00。 */
+        fun beijingNoon(day: Long): Long = day * DAY_MILLIS - 8 * HOUR + 12 * HOUR
+
+        /** 北京时间第 [day] 天 09:31，A 股开盘后一分钟。 */
+        fun beijingMorning(day: Long): Long = day * DAY_MILLIS - 8 * HOUR + 9 * HOUR + 31 * MINUTE
     }
 }

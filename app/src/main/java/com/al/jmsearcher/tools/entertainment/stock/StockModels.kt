@@ -491,6 +491,18 @@ internal enum class StockAsset(
     val optionIsCall: Boolean = true,
     val optionUnderlyingId: String? = null,
     val annualRate: Double = 0.0,
+    /** 是否派发现金分红；股票、基金与 REITs 默认有。 */
+    val paysDividend: Boolean =
+        category == AssetCategory.STOCK ||
+            category == AssetCategory.FUND ||
+            category == AssetCategory.REIT,
+    /** 模拟年化股息率，用于推算每股分红。 */
+    val dividendYield: Double = when (category) {
+        AssetCategory.STOCK -> 0.022
+        AssetCategory.FUND -> 0.018
+        AssetCategory.REIT -> 0.045
+        else -> 0.0
+    },
 ) {
     ETF_300(
         id = "etf300",
@@ -1244,6 +1256,59 @@ internal enum class StockAsset(
         )
     }
 
+    /**
+     * 每年的除权除息日（北京时间天数序号）。
+     *
+     * 模拟盘把除权日放在 5–7 月，由品种 id 的哈希决定具体日期：同一品种
+     * 每年同一天除权，不同品种之间也会错开；落在周末则顺延到下周一。
+     */
+    fun exDividendDay(year: Int): Long {
+        val seed = id.hashCode()
+        val month = 4 + Math.floorMod(seed, 3)
+        val day = 8 + Math.floorMod(seed / 31, 14)
+        var index = beijingDayIndexAt(year, month, day)
+        while (weekdayOf(index) >= 5) index++
+        return index
+    }
+
+    /** 截至 [dayIndex] 最近一个已经到来的除权日；从未除权时返回 null。 */
+    fun latestExDividendDay(dayIndex: Long): Long? {
+        if (!paysDividend) return null
+        val start = beijingDayIndexAt(DIVIDEND_START_YEAR, 0, 1)
+        if (dayIndex < start) return null
+        val thisYear = exDividendDay(beijingYearOf(dayIndex))
+        if (thisYear <= dayIndex) return thisYear
+        val lastYear = exDividendDay(beijingYearOf(dayIndex) - 1)
+        return lastYear.takeIf { it in start..dayIndex }
+    }
+
+    /** 每个交易单位每年派发的现金分红，已按最小报价单位取整。 */
+    val dividendPerShare: Double
+        get() = if (!paysDividend || dividendYield <= 0.0) {
+            0.0
+        } else {
+            roundToTick(basePrice * dividendYield)
+        }
+
+    /**
+     * 从 [DIVIDEND_START_YEAR] 起累计每单位分红。
+     *
+     * 价格曲线会直接扣掉这部分，除权日当天出现和真实市场一样的向下缺口；
+     * 派现则通过 [StockState.settleDividends] 补回现金。
+     */
+    fun cumulativeDividend(time: Long): Double {
+        if (!paysDividend) return 0.0
+        val perShare = dividendPerShare
+        if (perShare <= 0.0) return 0.0
+        val today = beijingDayIndex(time)
+        if (today < beijingDayIndexAt(DIVIDEND_START_YEAR, 0, 1)) return 0.0
+        var count = 0
+        for (year in DIVIDEND_START_YEAR..beijingYearOf(today)) {
+            if (exDividendDay(year) <= today) count++
+        }
+        return perShare * count
+    }
+
     /** 期权在 [time] 时刻的内在价值。 */
     fun optionIntrinsicAt(time: Long): Double {
         if (!isOption) return 0.0
@@ -1316,8 +1381,10 @@ internal enum class StockAsset(
         val slow = smoothNoise(seed + 1_933, minutes / 420.0)
         val drift = sin(minutes / 2_880.0 + (seed % 17)) * 0.12
         val wave = fast * 0.35 + mid * 0.5 + slow * 0.9 + drift
-        return (basePrice * (1.0 + wave * volatility))
+        // 除权除息：把历年累计分红从价格里扣掉，除权日出现向下缺口。
+        return (basePrice * (1.0 + wave * volatility) - cumulativeDividend(time))
             .coerceAtLeast(basePrice * 0.15)
+            .coerceAtLeast(tickSize)
     }
 
     private fun clampedPrice(time: Long, base: Double): Double {
@@ -1352,6 +1419,10 @@ internal data class StockHolding(
     val boughtDay: Long = Long.MIN_VALUE,
     /** 期权的到期时点；其他品种为 0。 */
     val expiry: Long = 0L,
+    /** 首次建仓的北京时间交易日，用于判断除权日前是否已经持有。 */
+    val openedDay: Long = Long.MIN_VALUE,
+    /** 已经处理过的最近除权日；0 表示还没处理过。 */
+    val dividendDay: Long = 0L,
 ) {
     /** 当前可卖数量；T+1 品种当天买入的部分不能卖。 */
     fun sellable(asset: StockAsset, dayIndex: Long): Int =
@@ -1549,6 +1620,24 @@ internal data class OptionExpiry(
     val intrinsic: Double,
     val proceeds: Int,
 )
+
+/** 一笔现金分红：每单位派息、数量与到账金币。 */
+internal data class DividendPayment(
+    val assetId: String,
+    val quantity: Int,
+    val perShare: Double,
+    val coins: Int,
+    val exDay: Long,
+)
+
+/** 分红结算结果；[cashDelta] 为本次到账金币。 */
+internal data class DividendSettlement(
+    val state: StockState,
+    val cashDelta: Int,
+    val payments: List<DividendPayment>,
+) {
+    val changed: Boolean get() = payments.isNotEmpty()
+}
 
 /** 期权到期结算结果。 */
 internal data class OptionSettlement(
@@ -1761,6 +1850,84 @@ internal data class StockState(
             expired += OptionExpiry(asset.id, holding.quantity, intrinsic, proceeds)
         }
         return OptionSettlement(state, cash, expired)
+    }
+
+    /**
+     * 结算已经到来的现金分红。
+     *
+     * 只有在除权日之前建仓的持仓才有资格拿到分红，除权日当天及之后买入
+     * 不参与；每笔持仓每个除权日只结算一次，记在
+     * [StockHolding.dividendDay] 上。离开应用较久时会补发错过的分红。
+     * 分红不改动 [realizedCoins]，它属于持仓收益之外的现金流入。
+     */
+    fun settleDividends(now: Long): DividendSettlement {
+        if (holdings.isEmpty()) return DividendSettlement(this, 0, emptyList())
+        val today = beijingDayIndex(now)
+        var state = this
+        var cash = 0
+        val payments = ArrayList<DividendPayment>()
+        var holdingsChanged = false
+        val updated = LinkedHashMap<String, StockHolding>(holdings.size)
+        holdings.forEach { (assetId, holding) ->
+            val asset = StockAsset.fromId(assetId)
+            if (asset == null || !asset.paysDividend) {
+                updated[assetId] = holding
+                return@forEach
+            }
+            // 补算所有尚未处理的除权日，离开应用很久也不会漏掉分红。
+            val due = ArrayList<Long>(1)
+            for (year in DIVIDEND_START_YEAR..beijingYearOf(today)) {
+                val day = asset.exDividendDay(year)
+                if (day > holding.dividendDay && day <= today) due += day
+            }
+            if (due.isEmpty()) {
+                updated[assetId] = holding
+                return@forEach
+            }
+            var coins = 0
+            due.forEach { exDay ->
+                // 除权日前建仓才有资格；除权日当天及之后买入不参与这次分红。
+                if (holding.openedDay >= exDay || asset.dividendPerShare <= 0.0) {
+                    return@forEach
+                }
+                val paid = (asset.dividendPerShare * asset.contractSize * holding.quantity)
+                    .roundToInt()
+                    .coerceAtLeast(1)
+                coins += paid
+                val record = StockTrade(
+                    timeMillis = exDay * DAY_MILLIS - BEIJING_OFFSET_MILLIS +
+                        12 * 3_600_000L,
+                    assetId = asset.id,
+                    isBuy = false,
+                    quantity = holding.quantity,
+                    price = asset.dividendPerShare.coerceAtLeast(asset.tickSize),
+                    amount = paid,
+                    fee = 0,
+                    tax = 0,
+                    note = "现金分红",
+                )
+                state = state.copy(
+                    history = (listOf(record) + state.history).take(MAX_TRADE_HISTORY),
+                )
+            }
+            updated[assetId] = holding.copy(dividendDay = due.last())
+            holdingsChanged = true
+            if (coins <= 0) return@forEach
+            cash += coins
+            payments += DividendPayment(
+                assetId = asset.id,
+                quantity = holding.quantity,
+                perShare = asset.dividendPerShare,
+                coins = coins,
+                exDay = due.last(),
+            )
+        }
+        if (!holdingsChanged) return DividendSettlement(this, 0, emptyList())
+        return DividendSettlement(
+            state = state.copy(holdings = updated),
+            cashDelta = cash,
+            payments = payments,
+        )
     }
 
     /**
@@ -1981,6 +2148,7 @@ internal data class StockState(
                 todayBought = todayBought,
                 boughtDay = day,
                 expiry = expiry,
+                openedDay = old?.openedDay ?: day,
             )
             )
         val record = StockTrade(
@@ -2112,6 +2280,38 @@ internal fun stampDuty(amount: Int): Int {
 /** 北京时间的天数序号（1970-01-01 为第 0 天）。 */
 internal fun beijingDayIndex(timeMillis: Long): Long =
     Math.floorDiv(timeMillis + BEIJING_OFFSET_MILLIS, DAY_MILLIS)
+
+/** 模拟盘第一年分红；更早的时间不扣减分红，保持历史价格曲线不变。 */
+internal const val DIVIDEND_START_YEAR = 2025
+
+/**
+ * 北京时间 [year] 年 [month] 月（从 0 开始）[dayOfMonth] 日的天数序号。
+ *
+ * 用纯日期算术换算，避免价格曲线每分钟都创建 Calendar 对象。
+ */
+private fun beijingDayIndexAt(year: Int, month: Int, dayOfMonth: Int): Long {
+    val civilMonth = month + 1
+    val y = (if (civilMonth <= 2) year - 1 else year).toLong()
+    val era = Math.floorDiv(y, 400L)
+    val yoe = y - era * 400
+    val mp = if (civilMonth > 2) civilMonth - 3 else civilMonth + 9
+    val doy = (153L * mp + 2) / 5 + dayOfMonth - 1
+    val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146_097L + doe - 719_468L
+}
+
+/** 北京时间第 [dayIndex] 天所属的年份。 */
+private fun beijingYearOf(dayIndex: Long): Int {
+    val z = dayIndex + 719_468L
+    val era = Math.floorDiv(z, 146_097L)
+    val doe = z - era * 146_097L
+    val yoe = (doe - doe / 1_460L + doe / 36_524L - doe / 146_096L) / 365L
+    val doy = doe - (365L * yoe + yoe / 4 - yoe / 100)
+    val mp = (5L * doy + 2) / 153
+    val month = if (mp < 10) mp + 3 else mp - 9
+    val year = yoe + era * 400
+    return (if (month <= 2) year + 1 else year).toInt()
+}
 
 /** 北京时间当天的分钟数。 */
 private fun beijingMinuteOfDay(timeMillis: Long): Int =

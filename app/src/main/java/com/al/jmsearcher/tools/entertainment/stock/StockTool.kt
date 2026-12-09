@@ -256,6 +256,17 @@ object StockTool : Tool {
                 }
                 messages += "期权到期：" + parts.joinToString("；")
             }
+            val dividends = state.settleDividends(time)
+            if (dividends.changed) {
+                state = dividends.state
+                cashDelta += dividends.cashDelta
+                val parts = dividends.payments.map { item ->
+                    val asset = StockAsset.fromId(item.assetId)
+                    val name = asset?.displayName ?: item.assetId
+                    "$name ${item.quantity}${asset?.unit ?: "份"} 分红 ${item.coins} 金币"
+                }
+                messages += "现金分红：" + parts.joinToString("；")
+            }
             if (state !== source) {
                 stockState = state
                 persistStock()
@@ -659,6 +670,13 @@ object StockTool : Tool {
                                 "科创板与转债为 ±20%，港股、美股、期货、外汇、期权与" +
                                 "逆回购不设限。期货与外汇按保证金交易，最多亏光保证金，" +
                                 "不追加资金。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "分红除权：股票、股票 ETF 与 REITs 每年 5–7 月派一次现金分红，" +
+                                "按品种年化股息率推算每股金额；除权日价格会向下扣除分红，" +
+                                "形成除权缺口。除权日前已经持有的份额能拿到现金，除权日" +
+                                "当天或之后买入不参与；分红直接计入可用资金，不收费。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
@@ -1338,6 +1356,16 @@ private fun AssetDetailCard(
                 }
                 if (asset.tPlusOne) {
                     Tag(text = "T+1", color = GOLD_COLOR)
+                }
+                if (asset.paysDividend && asset.dividendPerShare > 0.0) {
+                    Tag(
+                        text = "年分红 ~" + String.format(
+                            Locale.US,
+                            "%.1f%%",
+                            asset.dividendYield * 100,
+                        ),
+                        color = GOLD_COLOR,
+                    )
                 }
                 if (asset.dailyLimit > 0) {
                     Tag(
@@ -2616,13 +2644,15 @@ private fun TradeHistorySection(history: List<StockTrade>, now: Long) {
             history.take(10).forEach { trade ->
                 val asset = StockAsset.fromId(trade.assetId) ?: return@forEach
                 val isExpiry = trade.note.startsWith("到期")
+                val isDividend = trade.note == "现金分红"
                 val sideColor = when {
-                    isExpiry -> GOLD_COLOR
+                    isExpiry || isDividend -> GOLD_COLOR
                     trade.isBuy -> UP_COLOR
                     else -> DOWN_COLOR
                 }
                 val sideText = when {
                     isExpiry -> "到期"
+                    isDividend -> "分红"
                     trade.note == "融券卖出" -> "融券"
                     trade.note == "买券还券" -> "还券"
                     else -> if (trade.isBuy) "买" else "卖"
@@ -2677,10 +2707,10 @@ private fun TradeHistorySection(history: List<StockTrade>, now: Long) {
                             )
                             val totalFee = trade.fee + trade.tax
                             Text(
-                                text = if (trade.isBuy) {
-                                    "佣金 ${trade.fee}"
-                                } else {
-                                    "费用 $totalFee"
+                                text = when {
+                                    isDividend -> "免税到账"
+                                    trade.isBuy -> "佣金 ${trade.fee}"
+                                    else -> "费用 $totalFee"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
