@@ -125,6 +125,17 @@ internal fun encodeStockState(state: StockState): String {
             },
         )
     }
+    val watchlist = JSONArray()
+    state.watchlist.takeLast(MAX_WATCHLIST).forEach { id -> watchlist.put(id) }
+    val equity = JSONArray()
+    state.equity.takeLast(MAX_EQUITY_POINTS).forEach { point ->
+        equity.put(
+            JSONObject().apply {
+                put("day", point.day)
+                put("total", point.total)
+            },
+        )
+    }
     return JSONObject().apply {
         put("trades", state.trades)
         put("realizedCoins", state.realizedCoins)
@@ -137,6 +148,10 @@ internal fun encodeStockState(state: StockState): String {
         put("repoAccruedDay", state.repoAccruedDay)
         put("repoCarry", state.repoCarry)
         if (state.riskWarnDay > 0L) put("riskWarnDay", state.riskWarnDay)
+        if (watchlist.length() > 0) put("watchlist", watchlist)
+        if (equity.length() > 0) put("equity", equity)
+        if (state.winTrades > 0) put("winTrades", state.winTrades)
+        if (state.lossTrades > 0) put("lossTrades", state.lossTrades)
     }.toString()
 }
 
@@ -255,6 +270,28 @@ internal fun decodeStockState(raw: String?): StockState {
                 )
             }
         }
+        val watchlist = ArrayList<String>()
+        val watchArray = json.optJSONArray("watchlist")
+        if (watchArray != null) {
+            for (index in 0 until watchArray.length()) {
+                if (watchlist.size >= MAX_WATCHLIST) break
+                val id = watchArray.optString(index)
+                if (StockAsset.fromId(id) == null || id in watchlist) continue
+                watchlist += id
+            }
+        }
+        val equity = ArrayList<EquityPoint>()
+        val equityArray = json.optJSONArray("equity")
+        if (equityArray != null) {
+            for (index in 0 until equityArray.length()) {
+                if (equity.size >= MAX_EQUITY_POINTS) break
+                val item = equityArray.optJSONObject(index) ?: continue
+                val day = item.optLong("day", 0L)
+                val total = item.optInt("total", 0)
+                if (day <= 0L) continue
+                equity += EquityPoint(day, total.coerceAtLeast(0))
+            }
+        }
         val marginDebt = json.optInt("marginDebt", 0).coerceAtLeast(0)
         StockState(
             holdings = holdings,
@@ -272,6 +309,10 @@ internal fun decodeStockState(raw: String?): StockState {
             repoAccruedDay = json.optLong("repoAccruedDay", 0L).coerceAtLeast(0L),
             repoCarry = json.optDouble("repoCarry", 0.0).coerceIn(0.0, 1.0),
             riskWarnDay = json.optLong("riskWarnDay", 0L).coerceAtLeast(0L),
+            watchlist = watchlist,
+            equity = equity.sortedBy { it.day }.takeLast(MAX_EQUITY_POINTS),
+            winTrades = json.optInt("winTrades", 0).coerceAtLeast(0),
+            lossTrades = json.optInt("lossTrades", 0).coerceAtLeast(0),
         )
     }.getOrDefault(StockState())
 }

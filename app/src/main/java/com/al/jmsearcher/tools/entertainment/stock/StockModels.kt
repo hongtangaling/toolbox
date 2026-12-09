@@ -2209,6 +2209,30 @@ internal data class FuturesSettlement(
     val changed: Boolean get() = lines.isNotEmpty()
 }
 
+/** 收盘后记录的一条每日权益快照，用于绩效报告与回撤计算。 */
+internal data class EquityPoint(
+    /** 北京时间交易日序号。 */
+    val day: Long,
+    /** 当日总资产（可用资金 + 冻结 + 持仓市值 + 融券权益 - 融资负债）。 */
+    val total: Int,
+)
+
+/** 清空重开的结果：了结仓位与负债后的现金变化与摘要。 */
+internal data class AccountReset(
+    val state: StockState,
+    /** 重开后可用资金的变化量；正数表示有资金退回农场。 */
+    val cashDelta: Int,
+    val holdingsClosed: Int = 0,
+    val shortsClosed: Int = 0,
+    val ordersCancelled: Int = 0,
+    val frozenReturned: Int = 0,
+    val debtCleared: Int = 0,
+    /** 资产不足以偿还、随重开一并清零的融资负债。 */
+    val debtWrittenOff: Int = 0,
+    /** 按现价了结持仓与融券所得的合计金额。 */
+    val proceeds: Int = 0,
+)
+
 /**
  * 模拟账户的全部持久化状态。
  *
@@ -2236,6 +2260,14 @@ internal data class StockState(
     val repoCarry: Double = 0.0,
     /** 上一次发出追保提示的北京时间交易日；0 表示没有待提示的风险。 */
     val riskWarnDay: Long = 0L,
+    /** 自选股 id，按加入顺序保存；清空重开时保留。 */
+    val watchlist: List<String> = emptyList(),
+    /** 每日权益快照，从旧到新，最多保留 [MAX_EQUITY_POINTS] 条。 */
+    val equity: List<EquityPoint> = emptyList(),
+    /** 平仓盈利的次数，用于计算胜率。 */
+    val winTrades: Int = 0,
+    /** 平仓亏损的次数，用于计算胜率。 */
+    val lossTrades: Int = 0,
 ) {
     fun holding(asset: StockAsset): StockHolding? = holdings[asset.id]
 
@@ -3218,6 +3250,8 @@ internal data class StockState(
                 trades = trades + 1,
                 realizedCoins = realizedCoins + pnl - fee,
                 history = (listOf(record) + history).take(MAX_TRADE_HISTORY),
+                winTrades = winTrades + if (pnl - fee > 0) 1 else 0,
+                lossTrades = lossTrades + if (pnl - fee < 0) 1 else 0,
             ),
             coinDelta = refund,
             quantity = count,
@@ -3245,6 +3279,96 @@ internal data class StockState(
             holding.marketValue(asset, asset.priceAt(now)) -
                 holding.marketValue(asset, asset.previousClosePrice(now))
         }
+
+    fun isWatched(asset: StockAsset): Boolean = asset.id in watchlist
+
+    /** 加入或移出自选；自选只影响行情列表展示，不占用资金。 */
+    fun toggleWatch(assetId: String): StockState {
+        val next = if (assetId in watchlist) {
+            watchlist - assetId
+        } else {
+            watchlist + assetId
+        }
+        return copy(watchlist = next.takeLast(MAX_WATCHLIST))
+    }
+
+    /**
+     * 账户总资产，与账户卡片的口径一致。
+     *
+     * 可用资金在外面（农场金币），所以需要由调用方传进来。
+     */
+    fun totalAssets(coins: Int, now: Long): Int =
+        (coins.coerceAtLeast(0) + orders.sumOf { it.frozenCoins } +
+            marketValue(now) + shortValue(now) - marginDebt).coerceAtLeast(0)
+
+    /** 记录（或刷新）某个交易日的权益快照，同日只保留一条。 */
+    fun recordEquity(day: Long, total: Int): StockState {
+        val kept = equity.filter { it.day != day } + EquityPoint(day, total.coerceAtLeast(0))
+        return copy(equity = kept.sortedBy { it.day }.takeLast(MAX_EQUITY_POINTS))
+    }
+
+    /** 平仓胜率；还没有平仓过时返回 null。 */
+    fun winRate(): Double? {
+        val closed = winTrades + lossTrades
+        if (closed <= 0) return null
+        return winTrades.toDouble() / closed
+    }
+
+    /** 权益曲线的最大回撤（0.0–1.0）。 */
+    fun maxDrawdown(): Double {
+        if (equity.size < 2) return 0.0
+        var peak = equity.first().total
+        var worst = 0.0
+        equity.forEach { point ->
+            if (point.total > peak) peak = point.total
+            if (peak > 0) {
+                val drawdown = (peak - point.total).toDouble() / peak
+                if (drawdown > worst) worst = drawdown
+            }
+        }
+        return worst
+    }
+
+    /**
+     * 清空重开：按现价了结全部仓位与委托，清偿融资负债后重置账户。
+     *
+     * 持仓按现价折成现金（期货、期权按保证金与内在价值结算），融券买回
+     * 后退回保证金与盈亏；挂单冻结资金全部退回。所得资金先偿还融资负债，
+     * 不足部分在重开时一并清零。自选股保留，其余持仓、成交、统计与权益
+     * 曲线全部清空。
+     */
+    fun resetAccount(coins: Int, now: Long): AccountReset {
+        val available = coins.coerceAtLeast(0)
+        val frozen = orders.sumOf { it.frozenCoins }
+        val holdingsValue = holdings.values.sumOf { holding ->
+            val asset = StockAsset.fromId(holding.assetId) ?: return@sumOf 0
+            holding.marketValue(asset, asset.priceAt(now))
+        }
+        val shortsValue = shorts.values.sumOf { position ->
+            val asset = StockAsset.fromId(position.assetId) ?: return@sumOf 0
+            (position.marginCoins + position.pnl(asset, asset.priceAt(now)) -
+                position.feeCoins).coerceAtLeast(0)
+        }
+        val pool = available + frozen + holdingsValue + shortsValue
+        val repaid = minOf(pool, marginDebt)
+        val finalCoins = pool - repaid
+        val day = beijingDayIndex(now)
+        val fresh = StockState(
+            watchlist = watchlist,
+            equity = listOf(EquityPoint(day, finalCoins)),
+        )
+        return AccountReset(
+            state = fresh,
+            cashDelta = finalCoins - available,
+            holdingsClosed = holdings.size,
+            shortsClosed = shorts.size,
+            ordersCancelled = orders.size,
+            frozenReturned = frozen,
+            debtCleared = repaid,
+            debtWrittenOff = marginDebt - repaid,
+            proceeds = holdingsValue + shortsValue,
+        )
+    }
 
     /**
      * 买入 [quantity] 个单位。
@@ -3369,6 +3493,9 @@ internal data class StockState(
         val commission = asset.sellCommission(amount)
         val tax = asset.sellTax(amount)
         val proceeds = (amount - commission - tax).coerceAtLeast(0)
+        // 这笔平仓相对持仓均价的盈亏，用于胜率统计（期货按杠杆放大）。
+        val tradePnl = ((price - holding.avgPrice) * asset.contractSize * count *
+            asset.leverage).roundToInt() - commission - tax
         val remaining = holding.quantity - count
         val updatedHoldings = if (remaining == 0) {
             holdings - asset.id
@@ -3405,6 +3532,8 @@ internal data class StockState(
                 history = (listOf(record) + history).take(MAX_TRADE_HISTORY),
                 marginDebt = nextDebt,
                 marginDay = if (nextDebt <= 0) 0L else marginDay,
+                winTrades = winTrades + if (tradePnl > 0) 1 else 0,
+                lossTrades = lossTrades + if (tradePnl < 0) 1 else 0,
             ),
             coinDelta = proceeds - repay,
             quantity = count,
@@ -3545,6 +3674,12 @@ internal const val MAX_TRADE_HISTORY = 50
 
 /** 同时存在的限价委托上限。 */
 internal const val MAX_PENDING_ORDERS = 20
+
+/** 最多保留的每日权益快照数量（约 4 个月）。 */
+internal const val MAX_EQUITY_POINTS = 120
+
+/** 自选股数量上限。 */
+internal const val MAX_WATCHLIST = 50
 
 /** 佣金；金额越大越接近千分之一，单笔最低 [MIN_TRADE_FEE] 金币。 */
 internal fun tradeFee(amount: Int): Int {

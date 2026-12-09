@@ -2235,6 +2235,116 @@ class StockModelsTest {
         assertTrue(later.shortValue(TEST_NOW) > stockLiability - 1)
     }
 
+    @Test
+    fun `自选绩效与胜率统计可存档往返`() {
+        val state = StockState(
+            watchlist = listOf(asset.id, StockAsset.CB_SPRING.id),
+            equity = listOf(EquityPoint(100L, 1_234), EquityPoint(101L, 1_200)),
+            winTrades = 3,
+            lossTrades = 2,
+        )
+        val decoded = decodeStockState(encodeStockState(state))
+
+        assertEquals(state.watchlist, decoded.watchlist)
+        assertEquals(state.equity, decoded.equity)
+        assertEquals(3, decoded.winTrades)
+        assertEquals(2, decoded.lossTrades)
+        assertEquals(0.6, decoded.winRate() ?: 0.0, 0.0)
+        assertTrue(decoded.isWatched(asset))
+        assertFalse(decoded.isWatched(StockAsset.FU_OIL))
+    }
+
+    @Test
+    fun `自选可以加入移除且不重复`() {
+        val state = StockState()
+            .toggleWatch(asset.id)
+            .toggleWatch(StockAsset.CB_SPRING.id)
+        assertEquals(listOf(asset.id, StockAsset.CB_SPRING.id), state.watchlist)
+
+        val removed = state.toggleWatch(asset.id)
+        assertEquals(listOf(StockAsset.CB_SPRING.id), removed.watchlist)
+
+        val readded = removed.toggleWatch(StockAsset.CB_SPRING.id)
+        assertTrue(readded.watchlist.isEmpty())
+    }
+
+    @Test
+    fun `权益曲线同日覆盖并计算最大回撤`() {
+        val state = StockState()
+            .recordEquity(1L, 1_000)
+            .recordEquity(2L, 1_200)
+            .recordEquity(3L, 900)
+            .recordEquity(3L, 950)
+
+        assertEquals(3, state.equity.size)
+        assertEquals(950, state.equity.last().total)
+        // 同日快照被 950 覆盖，回撤按 1200 → 950 计算。
+        assertEquals(250.0 / 1_200.0, state.maxDrawdown(), 1e-9)
+        assertNull(StockState().winRate())
+        assertEquals(0.0, StockState().maxDrawdown(), 0.0)
+    }
+
+    @Test
+    fun `卖出盈利与亏损分别计入胜率`() {
+        val cb = StockAsset.CB_SPRING
+        val bought = StockState()
+            .buy(cb, quantity = 10, price = 100.0, availableCoins = 100_000, timeMillis = TEST_NOW)
+            .state
+        assertEquals(10, bought.quantity(cb))
+
+        val won = bought.sell(cb, quantity = 10, price = 105.0, timeMillis = TEST_NOW).state
+        assertEquals(1, won.winTrades)
+        assertEquals(0, won.lossTrades)
+        assertEquals(1.0, won.winRate() ?: 0.0, 0.0)
+
+        val lost = bought.sell(cb, quantity = 10, price = 95.0, timeMillis = TEST_NOW).state
+        assertEquals(0, lost.winTrades)
+        assertEquals(1, lost.lossTrades)
+        assertEquals(0.0, lost.winRate() ?: -1.0, 0.0)
+    }
+
+    @Test
+    fun `清空重开按现价了结持仓与委托并保留自选`() {
+        val coins = 50_000
+        val price = asset.priceAt(TEST_NOW)
+        val base = StockState()
+            .buy(asset, quantity = 100, price = price, availableCoins = coins, timeMillis = TEST_NOW)
+            .state
+            .toggleWatch(asset.id)
+        val frozen = 1_000
+        val state = base.copy(
+            orders = listOf(
+                order(isBuy = true, quantity = 100, limitPrice = price, frozenCoins = frozen),
+            ),
+        )
+        val holdingValue = state.marketValue(TEST_NOW)
+        val result = state.resetAccount(coins, TEST_NOW)
+
+        assertTrue(result.state.holdings.isEmpty())
+        assertTrue(result.state.orders.isEmpty())
+        assertEquals(0, result.state.marginDebt)
+        assertEquals(0, result.state.trades)
+        assertEquals(listOf(asset.id), result.state.watchlist)
+        assertEquals(1, result.state.equity.size)
+        assertEquals(coins + frozen + holdingValue, result.state.equity.single().total)
+        assertEquals(frozen + holdingValue, result.cashDelta)
+        assertEquals(1, result.holdingsClosed)
+        assertEquals(1, result.ordersCancelled)
+    }
+
+    @Test
+    fun `清空重开会用剩余资产偿还负债并清零差额`() {
+        val coins = 1_000
+        val state = StockState(marginDebt = 2_000)
+        val result = state.resetAccount(coins, TEST_NOW)
+
+        assertEquals(0, result.state.marginDebt)
+        assertEquals(0, result.state.equity.single().total)
+        assertEquals(-coins, result.cashDelta)
+        assertEquals(coins, result.debtCleared)
+        assertEquals(1_000, result.debtWrittenOff)
+    }
+
     private fun order(
         isBuy: Boolean,
         quantity: Int,
