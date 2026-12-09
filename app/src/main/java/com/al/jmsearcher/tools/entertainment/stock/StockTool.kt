@@ -7,15 +7,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -47,6 +51,8 @@ import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1756,12 +1762,26 @@ private fun MarketPage(
     onToggleWatch: (StockAsset) -> Unit,
     onOpenPositions: () -> Unit,
 ) {
+    val assets = StockAsset.entries
+        .filter { category == null || it.category == category }
+        .filter { !watchOnly || state.isWatched(it) }
+    val sorted = when (sort) {
+        MarketSort.DEFAULT -> assets
+        MarketSort.GAIN -> assets.sortedByDescending { it.changePercent(now) }
+        MarketSort.LOSS -> assets.sortedBy { it.changePercent(now) }
+    }
+    val listTitle = when {
+        watchOnly -> "我的自选"
+        category != null -> category.label
+        else -> "全部品种"
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = 16.dp)
+            .padding(top = 14.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         AccountSummaryBar(
             coins = coins,
@@ -1776,16 +1796,22 @@ private fun MarketPage(
             onSelect = onSelectCategory,
             onToggleWatchOnly = onToggleWatchOnly,
         )
-        MarketSortRow(selected = sort, onSelect = onSelectSort)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val assets = StockAsset.entries
-                .filter { category == null || it.category == category }
-                .filter { !watchOnly || state.isWatched(it) }
-            val sorted = when (sort) {
-                MarketSort.DEFAULT -> assets
-                MarketSort.GAIN -> assets.sortedByDescending { it.changePercent(now) }
-                MarketSort.LOSS -> assets.sortedBy { it.changePercent(now) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = listTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "${sorted.size} 个品种 · 点按查看详情与下单",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
+            MarketSortMenu(selected = sort, onSelect = onSelectSort)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (sorted.isEmpty()) {
                 Text(
                     text = "自选列表还是空的，点击行情右侧的星标即可添加。",
@@ -1805,6 +1831,7 @@ private fun MarketPage(
                 )
             }
         }
+        Spacer(Modifier.height(4.dp))
     }
 }
 
@@ -1935,23 +1962,39 @@ private fun NewsPage(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         MarketNewsCard(news = state.marketNews(now), showAll = true)
-        Surface(
-            onClick = onShowGuide,
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        ) {
-            Row(
-                modifier = Modifier.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.MenuBook,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
+        val primary = MaterialTheme.colorScheme.primary
+        val guideShape = RoundedCornerShape(18.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(guideShape)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            primary.copy(alpha = 0.22f),
+                            MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                    ),
                 )
-                Spacer(Modifier.width(10.dp))
+                .border(1.dp, primary.copy(alpha = 0.30f), guideShape)
+                .clickable(onClick = onShowGuide)
+                .padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(primary.copy(alpha = 0.16f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                        contentDescription = null,
+                        tint = primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "新手说明书",
@@ -1967,28 +2010,38 @@ private fun NewsPage(
                 Icon(
                     imageVector = Icons.Outlined.ChevronRight,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = primary,
                     modifier = Modifier.size(18.dp),
                 )
             }
         }
         Surface(
             onClick = onToggleInfo,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
         ) {
             Row(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerHigh,
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "模拟盘说明与交易规则",
@@ -2331,61 +2384,105 @@ private fun AccountSummaryBar(
     dayPnl: Int,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    val shape = RoundedCornerShape(22.dp)
+    val primary = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        primary.copy(alpha = 0.30f),
+                        MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                ),
+            )
+            .border(1.dp, primary.copy(alpha = 0.28f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "可用资金",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "${formatCoins(coins)} 金币",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = GOLD_COLOR,
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "总资产",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = primary.copy(alpha = 0.16f),
+                ) {
+                    Text(
+                        text = "模拟账户",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = primary,
+                    )
+                }
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     text = formatCoins(totalAssets),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
                 )
-            }
-            Column(horizontalAlignment = Alignment.End) {
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "今日盈亏",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "金币",
+                    modifier = Modifier.padding(bottom = 5.dp),
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = "${formatSignedCoins(dayPnl)} 金币",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = pnlColor(dayPnl),
-                )
             }
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                imageVector = Icons.Outlined.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "可用资金",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = formatCoins(coins),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GOLD_COLOR,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(28.dp)
+                        .background(
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        ),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 14.dp),
+                ) {
+                    Text(
+                        text = "今日盈亏",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "${formatSignedCoins(dayPnl)} 金币",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pnlColor(dayPnl),
+                    )
+                }
+            }
         }
     }
 }
@@ -2433,33 +2530,44 @@ private fun AccountCard(
 ) {
     val totalAssets = (coins + frozenCoins + marketValue + shortMargin + shortPnl - marginDebt)
         .coerceAtLeast(0)
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    val returnPercent = if (costBasis > 0) {
+        unrealized.toDouble() / costBasis * 100.0
+    } else {
+        0.0
+    }
+    val shape = RoundedCornerShape(22.dp)
+    val primary = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        primary.copy(alpha = 0.24f),
+                        MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                ),
+            )
+            .border(1.dp, primary.copy(alpha = 0.22f), shape)
+            .padding(16.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
-                        .background(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                            CircleShape,
-                        ),
+                        .size(32.dp)
+                        .background(primary.copy(alpha = 0.16f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.AccountBalance,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(17.dp),
+                        tint = primary,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(9.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "模拟账户",
@@ -2481,128 +2589,188 @@ private fun AccountCard(
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+
+            Row(verticalAlignment = Alignment.Bottom) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "总资产",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = formatCoins(totalAssets),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "金币",
+                            modifier = Modifier.padding(bottom = 5.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = pnlColor(dayPnl).copy(alpha = 0.13f),
+                ) {
+                    Text(
+                        text = "今日 ${formatSignedCoins(dayPnl)}",
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pnlColor(dayPnl),
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 MoneyStat(
                     label = "可用资金",
-                    value = coins.toString(),
+                    value = formatCoins(coins),
                     tint = GOLD_COLOR,
                     modifier = Modifier.weight(1f),
                 )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(28.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                )
                 MoneyStat(
                     label = "持仓市值",
-                    value = marketValue.toString(),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
+                    value = formatCoins(marketValue),
+                    tint = primary,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 12.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(28.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                 )
                 MoneyStat(
-                    label = "总资产",
-                    value = totalAssets.toString(),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    label = "持仓盈亏",
+                    value = formatSignedCoins(unrealized),
+                    tint = pnlColor(unrealized),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 12.dp),
                 )
             }
-            if (frozenCoins > 0) {
-                Text(
-                    text = "其中挂单冻结 $frozenCoins 金币，成交或撤单后退回",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = GOLD_COLOR,
-                )
-            }
+
+            Text(
+                text = "持仓收益率 ${formatPercent(returnPercent)}" +
+                    if (frozenCoins > 0) " · 挂单冻结 $frozenCoins 金币" else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (frozenCoins > 0) {
+                    GOLD_COLOR
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+
             if (marginDebt > 0 || shortMargin > 0) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (marginDebt > 0) {
+                                Text(
+                                    text = "融资负债 $marginDebt 金币 · 日息 0.05%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GOLD_COLOR,
+                                )
+                            }
+                            if (shortMargin > 0) {
+                                Text(
+                                    text = "融券保证金 $shortMargin 金币 · 浮动 " +
+                                        "${formatSignedCoins(shortPnl)} 金币",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = pnlColor(shortPnl),
+                                )
+                            }
+                            if (maintenanceRatio != null) {
+                                val low = maintenanceRatio < MARGIN_LIQUIDATION_RATIO
+                                val warn = maintenanceRatio < MARGIN_WARNING_RATIO
+                                Text(
+                                    text = "维持担保比例 " +
+                                        String.format(
+                                            Locale.US,
+                                            "%.1f%%",
+                                            maintenanceRatio * 100,
+                                        ) + " · 追保 150% / 强平 130%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when {
+                                        low -> MaterialTheme.colorScheme.error
+                                        warn -> GOLD_COLOR
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    fontWeight = if (warn) {
+                                        FontWeight.SemiBold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                )
+                            }
+                        }
                         if (marginDebt > 0) {
-                            Text(
-                                text = "融资负债 $marginDebt 金币 · 日息 0.05%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = GOLD_COLOR,
-                            )
-                        }
-                        if (shortMargin > 0) {
-                            Text(
-                                text = "融券保证金 $shortMargin 金币 · 浮动 " +
-                                    "${formatSignedCoins(shortPnl)} 金币",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = pnlColor(shortPnl),
-                            )
-                        }
-                        if (maintenanceRatio != null) {
-                            val low = maintenanceRatio < MARGIN_LIQUIDATION_RATIO
-                            val warn = maintenanceRatio < MARGIN_WARNING_RATIO
-                            Text(
-                                text = "维持担保比例 " +
-                                    String.format(
-                                        Locale.US,
-                                        "%.1f%%",
-                                        maintenanceRatio * 100,
-                                    ) + " · 追保 150% / 强平 130%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = when {
-                                    low -> MaterialTheme.colorScheme.error
-                                    warn -> GOLD_COLOR
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                fontWeight = if (warn) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        }
-                    }
-                    if (marginDebt > 0) {
-                        TextButton(onClick = onRepayMargin) {
-                            Text("还款", style = MaterialTheme.typography.labelMedium)
+                            TextButton(
+                                onClick = onRepayMargin,
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                            ) {
+                                Text("还款", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "今日盈亏 ${formatSignedCoins(dayPnl)} 金币",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = pnlColor(dayPnl),
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val returnPercent = if (costBasis > 0) {
-                        unrealized.toDouble() / costBasis * 100.0
-                    } else {
-                        0.0
-                    }
-                    Text(
-                        text = "持仓盈亏 ${formatSignedCoins(unrealized)} 金币 · " +
-                            formatPercent(returnPercent),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = pnlColor(unrealized),
-                    )
-                }
-                TextButton(onClick = onOpenFarm) {
-                    Text("去农场赚金币")
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 TextButton(
                     onClick = onShowReport,
-                    contentPadding = PaddingValues(horizontal = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ShowChart,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
                     Text("绩效报告", style = MaterialTheme.typography.labelMedium)
                 }
-                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = onOpenFarm,
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                ) {
+                    Text(
+                        text = "去农场赚金币",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = primary,
+                    )
+                }
                 TextButton(
                     onClick = onRequestReset,
-                    contentPadding = PaddingValues(horizontal = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.RestartAlt,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
                     Text(
-                        "清空重开",
+                        text = "清空重开",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -2620,52 +2788,107 @@ private fun MarketOverview(now: Long) {
     val down = changes.count { it < -0.005 }
     val flat = changes.size - up - down
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        ),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            Box(
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ShowChart,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "模拟综合指数",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "覆盖 ${changes.size} 个品种",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = formatPercent(average),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = changeColor(average),
+                    )
+                    Text(
+                        text = "较昨收",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(
                 modifier = Modifier
-                    .size(30.dp)
-                    .background(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
-                        CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(50)),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.ShowChart,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(17.dp),
-                )
+                if (up > 0) {
+                    Box(
+                        modifier = Modifier
+                            .weight(up.toFloat())
+                            .fillMaxHeight()
+                            .background(UP_COLOR.copy(alpha = 0.85f)),
+                    )
+                }
+                if (flat > 0) {
+                    Box(
+                        modifier = Modifier
+                            .weight(flat.toFloat())
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.outlineVariant),
+                    )
+                }
+                if (down > 0) {
+                    Box(
+                        modifier = Modifier
+                            .weight(down.toFloat())
+                            .fillMaxHeight()
+                            .background(DOWN_COLOR.copy(alpha = 0.85f)),
+                    )
+                }
             }
-            Spacer(Modifier.width(9.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Row {
                 Text(
-                    text = "模拟综合指数",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "覆盖 ${changes.size} 个品种 · 较昨收",
+                    text = "$up 涨",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = UP_COLOR,
                 )
-            }
-            Column(horizontalAlignment = Alignment.End) {
+                Spacer(Modifier.width(12.dp))
                 Text(
-                    text = formatPercent(average),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = changeColor(average),
+                    text = "$down 跌",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = DOWN_COLOR,
                 )
+                Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "$up 涨 · $down 跌 · $flat 平",
+                    text = "$flat 平",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -2760,15 +2983,24 @@ private fun AssetDetailCard(
             MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val heroShape = RoundedCornerShape(20.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(heroShape)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                            MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                    ),
+                )
+                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.20f), heroShape)
+                .padding(16.dp),
         ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -2784,34 +3016,57 @@ private fun AssetDetailCard(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "${asset.priceText(price)} 金币",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = asset.priceText(price),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = changeColor(change),
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = if (change >= 0) {
-                                Icons.Outlined.TrendingUp
-                            } else {
-                                Icons.Outlined.TrendingDown
-                            },
-                            contentDescription = null,
-                            tint = changeColor(change),
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = "${formatPercent(change)} · 较昨收",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = changeColor(change),
-                        )
+                    Text(
+                        text = "金币",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = changeColor(change).copy(alpha = 0.14f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (change >= 0) {
+                                    Icons.Outlined.TrendingUp
+                                } else {
+                                    Icons.Outlined.TrendingDown
+                                },
+                                contentDescription = null,
+                                tint = changeColor(change),
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = formatPercent(change),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = changeColor(change),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
+                    Text(
+                        text = "较昨收",
+                        modifier = Modifier.padding(top = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Tag(text = asset.category.label)
                 Tag(
@@ -2946,42 +3201,96 @@ private fun AssetDetailCard(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QuoteStat(
-                    label = "今开",
-                    value = asset.priceText(stats.open),
-                    modifier = Modifier.weight(1f),
-                )
-                QuoteStat(
-                    label = "昨收",
-                    value = asset.priceText(stats.prevClose),
-                    modifier = Modifier.weight(1f),
-                )
-                QuoteStat(
-                    label = "最高",
-                    value = asset.priceText(stats.high),
-                    modifier = Modifier.weight(1f),
-                )
-                QuoteStat(
-                    label = "最低",
-                    value = asset.priceText(stats.low),
-                    modifier = Modifier.weight(1f),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QuoteStat(
+                        label = "今开",
+                        value = asset.priceText(stats.open),
+                        modifier = Modifier.weight(1f),
+                    )
+                    QuoteStat(
+                        label = "昨收",
+                        value = asset.priceText(stats.prevClose),
+                        modifier = Modifier.weight(1f),
+                    )
+                    QuoteStat(
+                        label = "最高",
+                        value = asset.priceText(stats.high),
+                        modifier = Modifier.weight(1f),
+                    )
+                    QuoteStat(
+                        label = "最低",
+                        value = asset.priceText(stats.low),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            }
+        }
+
+        // 走势图单独成卡，避免详情页变成一整块没有层次的长卡片。
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            ),
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                PriceChart(
+                    asset = asset,
+                    now = now,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
+        }
 
-            PriceChart(
-                asset = asset,
-                now = now,
-                modifier = Modifier.fillMaxWidth(),
-            )
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            ),
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                OrderBookPanel(
+                    asset = asset,
+                    now = now,
+                    history = history,
+                    onPickAsk = { onRequestLimitBuy(it) },
+                    onPickBid = { onRequestLimitSell(it) },
+                )
+            }
+        }
 
-            OrderBookPanel(
-                asset = asset,
-                now = now,
-                history = history,
-                onPickAsk = { onRequestLimitBuy(it) },
-                onPickBid = { onRequestLimitSell(it) },
-            )
+        // 持仓、条款与下单按钮收进同一张「交易操作」卡。
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "交易操作",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
 
             if (holding != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3378,6 +3687,7 @@ private fun AssetDetailCard(
             }
         }
     }
+    }
 }
 
 /**
@@ -3401,24 +3711,40 @@ private fun MarketNewsCard(news: List<MarketNews>, showAll: Boolean = false) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Outlined.Newspaper,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(17.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .background(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Newspaper,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "市场快讯",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.weight(1f))
-                Text(
-                    text = "模拟资讯",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text = "模拟资讯",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             shown.forEach { item ->
                 val tint = when (item.tone) {
@@ -4005,31 +4331,80 @@ private fun CategoryFilter(
     onToggleWatchOnly: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FilterChip(
+        StockChip(
+            label = "自选",
             selected = watchOnly,
             onClick = onToggleWatchOnly,
-            label = { Text("自选") },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (watchOnly) Icons.Filled.Star else Icons.Outlined.Star,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-            },
+            icon = if (watchOnly) Icons.Filled.Star else Icons.Outlined.Star,
         )
-        FilterChip(
+        StockChip(
+            label = "全部",
             selected = !watchOnly && selected == null,
             onClick = { onSelect(null) },
-            label = { Text("全部") },
         )
         AssetCategory.entries.forEach { category ->
-            FilterChip(
+            StockChip(
+                label = category.label,
                 selected = !watchOnly && selected == category,
                 onClick = { onSelect(category) },
-                label = { Text(category.label) },
+            )
+        }
+        // 右侧留一点空白，滚到末尾时最后一个标签不会被屏幕边缘切住。
+        Spacer(Modifier.width(4.dp))
+    }
+}
+
+/** 紧凑的圆形筛选标签，比默认 FilterChip 更矮、更轻。 */
+@Composable
+private fun StockChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: ImageVector? = null,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        border = if (selected) {
+            null
+        } else {
+            BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            )
+        },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             )
         }
     }
@@ -4043,23 +4418,59 @@ private enum class MarketSort(val label: String) {
 }
 
 @Composable
-private fun MarketSortRow(selected: MarketSort, onSelect: (MarketSort) -> Unit) {
-    Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "排序",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        MarketSort.entries.forEach { sort ->
-            FilterChip(
-                selected = selected == sort,
-                onClick = { onSelect(sort) },
-                label = { Text(sort.label) },
-            )
+private fun MarketSortMenu(selected: MarketSort, onSelect: (MarketSort) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Surface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            ),
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "排序 · ${selected.label}",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Icon(
+                    imageVector = Icons.Filled.ArrowDropDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            MarketSort.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                    leadingIcon = {
+                        if (option == selected) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Spacer(Modifier.width(18.dp))
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -4115,26 +4526,23 @@ private fun MarketRow(
 ) {
     val price = asset.priceAt(now)
     val change = asset.changePercent(now)
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     Surface(
         onClick = onClick,
         shape = shape,
         color = if (selected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
         },
-        border = BorderStroke(
-            1.dp,
-            if (selected) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            },
-        ),
+        border = if (selected) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        } else {
+            null
+        },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -4145,7 +4553,7 @@ private fun MarketRow(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(7.dp))
                     Text(
                         text = asset.market,
                         style = MaterialTheme.typography.labelSmall,
@@ -4153,6 +4561,7 @@ private fun MarketRow(
                         maxLines = 1,
                     )
                 }
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = "${asset.ticker} · ${asset.category.label}" +
                         if (quantity > 0) " · 持有 $quantity" else "",
@@ -4165,21 +4574,28 @@ private fun MarketRow(
                 asset = asset,
                 now = now,
                 modifier = Modifier
-                    .width(52.dp)
-                    .height(26.dp),
+                    .width(54.dp)
+                    .height(28.dp),
             )
             Spacer(Modifier.width(10.dp))
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = asset.priceText(price),
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Text(
-                    text = formatPercent(change),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = changeColor(change),
-                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = changeColor(change).copy(alpha = 0.12f),
+                ) {
+                    Text(
+                        text = formatPercent(change),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = changeColor(change),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
             IconButton(onClick = onToggleWatch, modifier = Modifier.size(32.dp)) {
                 Icon(
