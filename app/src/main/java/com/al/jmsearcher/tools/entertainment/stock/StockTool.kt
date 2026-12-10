@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.TableChart
@@ -96,6 +98,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -184,8 +187,10 @@ object StockTool : Tool {
         var showRepay by remember { mutableStateOf(false) }
         var showWatchOnly by remember { mutableStateOf(false) }
         var marketSort by remember { mutableStateOf(MarketSort.DEFAULT) }
+        var marketQuery by rememberSaveable { mutableStateOf("") }
         var showReport by remember { mutableStateOf(false) }
         var showReset by remember { mutableStateOf(false) }
+        var showTradeHistory by remember { mutableStateOf(false) }
         var convertTarget by remember { mutableStateOf<StockAsset?>(null) }
         var putTarget by remember { mutableStateOf<StockAsset?>(null) }
         var stockTabName by rememberSaveable { mutableStateOf(StockTab.MARKET.name) }
@@ -842,6 +847,25 @@ object StockTool : Tool {
             )
         }
 
+        /** 一次性撤销全部委托，把买入冻结的资金汇总退回。 */
+        fun cancelAllOrders() {
+            val state = stockState ?: return
+            if (state.orders.isEmpty()) return
+            val count = state.orders.size
+            val refund = state.orders.sumOf { it.frozenCoins }
+            stockState = state.copy(orders = emptyList())
+            persistStock()
+            applyCashDelta(refund)
+            showToast(
+                if (refund > 0) {
+                    "已撤销 $count 笔委托，退回 $refund 金币"
+                } else {
+                    "已撤销 $count 笔委托"
+                },
+                ToastKind.SUCCESS,
+            )
+        }
+
         /** 自选股只改展示，不占用资金，因此直接写存档即可。 */
         fun toggleWatch(asset: StockAsset) {
             val state = stockState ?: return
@@ -965,6 +989,8 @@ object StockTool : Tool {
                     onOpenFarm = { navigator.openTool("farm") },
                     watchOnly = showWatchOnly,
                     sort = marketSort,
+                    query = marketQuery,
+                    onQueryChange = { marketQuery = it },
                     onToggleWatchOnly = { showWatchOnly = !showWatchOnly },
                     onSelectSort = { marketSort = it },
                     onToggleWatch = { toggleWatch(it) },
@@ -1101,6 +1127,8 @@ object StockTool : Tool {
                         )
                     },
                     onCancelOrder = { cancelOrder(it) },
+                    onCancelAllOrders = { cancelAllOrders() },
+                    onShowTradeHistory = { showTradeHistory = true },
                     onRequestMarginBuy = {
                         val price = selectedAsset.orderBook(now)?.bestAsk
                             ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
@@ -1438,6 +1466,17 @@ object StockTool : Tool {
             }
         }
 
+        if (showTradeHistory) {
+            val state = stockState
+            if (state != null) {
+                TradeHistoryDialog(
+                    history = state.history,
+                    now = now,
+                    onDismiss = { showTradeHistory = false },
+                )
+            }
+        }
+
         if (showReset) {
             val state = stockState
             val available = coins
@@ -1737,6 +1776,8 @@ private fun StockContent(
     onSelectTab: (StockTab) -> Unit,
     watchOnly: Boolean,
     sort: MarketSort,
+    query: String,
+    onQueryChange: (String) -> Unit,
     onSelectAsset: (StockAsset) -> Unit,
     onSelectCategory: (AssetCategory?) -> Unit,
     onToggleWatchOnly: () -> Unit,
@@ -1755,6 +1796,8 @@ private fun StockContent(
     onRequestConditionBuy: () -> Unit,
     onRequestConditionSell: () -> Unit,
     onCancelOrder: (StockOrder) -> Unit,
+    onCancelAllOrders: () -> Unit,
+    onShowTradeHistory: () -> Unit,
     onRequestMarginBuy: () -> Unit,
     onRequestShortSell: () -> Unit,
     onRequestCoverShort: (StockAsset) -> Unit,
@@ -1793,6 +1836,8 @@ private fun StockContent(
                     category = category,
                     watchOnly = watchOnly,
                     sort = sort,
+                    query = query,
+                    onQueryChange = onQueryChange,
                     onSelectAsset = onSelectAsset,
                     onSelectCategory = onSelectCategory,
                     onToggleWatchOnly = onToggleWatchOnly,
@@ -1830,6 +1875,8 @@ private fun StockContent(
                     onShowReport = onShowReport,
                     onRequestReset = onRequestReset,
                     onCancelOrder = onCancelOrder,
+                    onCancelAllOrders = onCancelAllOrders,
+                    onShowTradeHistory = onShowTradeHistory,
                     onRequestRepayMargin = onRequestRepayMargin,
                     onRequestCoverShort = onRequestCoverShort,
                 )
@@ -1846,6 +1893,18 @@ private fun StockContent(
     }
 }
 
+/** 行情搜索：名称、代码、品种 id、市场、分类与规则说明都参与匹配。 */
+private fun StockAsset.matchesSearch(query: String): Boolean {
+    val keyword = query.trim()
+    if (keyword.isEmpty()) return true
+    return displayName.contains(keyword, ignoreCase = true) ||
+        ticker.contains(keyword, ignoreCase = true) ||
+        id.contains(keyword, ignoreCase = true) ||
+        market.contains(keyword, ignoreCase = true) ||
+        category.label.contains(keyword, ignoreCase = true) ||
+        note.contains(keyword, ignoreCase = true)
+}
+
 /** 行情页：顶部账户概览 + 指数 + 筛选与行情列表。 */
 @Composable
 private fun MarketPage(
@@ -1856,6 +1915,8 @@ private fun MarketPage(
     category: AssetCategory?,
     watchOnly: Boolean,
     sort: MarketSort,
+    query: String,
+    onQueryChange: (String) -> Unit,
     onSelectAsset: (StockAsset) -> Unit,
     onSelectCategory: (AssetCategory?) -> Unit,
     onToggleWatchOnly: () -> Unit,
@@ -1864,15 +1925,22 @@ private fun MarketPage(
     onOpenPositions: () -> Unit,
     onPlaceBet: (Boolean, Int) -> Unit,
 ) {
-    val assets = StockAsset.entries
-        .filter { category == null || it.category == category }
-        .filter { !watchOnly || state.isWatched(it) }
+    val keyword = query.trim()
+    // 有关键词时搜索全部品种，避免被当前分类或自选过滤掉。
+    val assets = if (keyword.isNotEmpty()) {
+        StockAsset.entries.filter { it.matchesSearch(keyword) }
+    } else {
+        StockAsset.entries
+            .filter { category == null || it.category == category }
+            .filter { !watchOnly || state.isWatched(it) }
+    }
     val sorted = when (sort) {
         MarketSort.DEFAULT -> assets
         MarketSort.GAIN -> assets.sortedByDescending { it.changePercent(now) }
         MarketSort.LOSS -> assets.sortedBy { it.changePercent(now) }
     }
     val listTitle = when {
+        keyword.isNotEmpty() -> "搜索结果"
         watchOnly -> "我的自选"
         category != null -> category.label
         else -> "全部品种"
@@ -1891,7 +1959,7 @@ private fun MarketPage(
             dayPnl = state.dayPnl(now),
             onClick = onOpenPositions,
         )
-        MarketOverview(now = now)
+        MarketOverview(now = now, onSelectAsset = onSelectAsset)
         IndexBetCard(
             state = state,
             coins = coins,
@@ -1904,6 +1972,38 @@ private fun MarketPage(
             onSelect = onSelectCategory,
             onToggleWatchOnly = onToggleWatchOnly,
         )
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = {
+                Text(
+                    text = "搜索全部品种：名称 / 代码 / 关键词",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "清空搜索",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            textStyle = MaterialTheme.typography.bodySmall,
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -1912,7 +2012,11 @@ private fun MarketPage(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "${sorted.size} 个品种 · 点按查看详情与下单",
+                    text = if (keyword.isNotEmpty()) {
+                        "${sorted.size} 个结果 · 搜索“$keyword”"
+                    } else {
+                        "${sorted.size} 个品种 · 点按查看详情与下单"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1922,7 +2026,11 @@ private fun MarketPage(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (sorted.isEmpty()) {
                 Text(
-                    text = "自选列表还是空的，点击行情右侧的星标即可添加。",
+                    text = if (keyword.isNotEmpty()) {
+                        "没有找到与“$keyword”匹配的品种，换个名称或代码试试。"
+                    } else {
+                        "自选列表还是空的，点击行情右侧的星标即可添加。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -2005,6 +2113,8 @@ private fun PositionsPage(
     onShowReport: () -> Unit,
     onRequestReset: () -> Unit,
     onCancelOrder: (StockOrder) -> Unit,
+    onCancelAllOrders: () -> Unit,
+    onShowTradeHistory: () -> Unit,
     onRequestRepayMargin: () -> Unit,
     onRequestCoverShort: (StockAsset) -> Unit,
 ) {
@@ -2033,7 +2143,12 @@ private fun PositionsPage(
             onRequestReset = onRequestReset,
         )
         if (state.orders.isNotEmpty()) {
-            OrdersSection(state = state, now = now, onCancel = onCancelOrder)
+            OrdersSection(
+                state = state,
+                now = now,
+                onCancel = onCancelOrder,
+                onCancelAll = onCancelAllOrders,
+            )
         }
         HoldingsSection(
             state = state,
@@ -2050,7 +2165,11 @@ private fun PositionsPage(
                 },
             )
         }
-        TradeHistorySection(history = state.history, now = now)
+        TradeHistorySection(
+            history = state.history,
+            now = now,
+            onShowAll = onShowTradeHistory,
+        )
     }
 }
 
@@ -2918,12 +3037,15 @@ private fun AccountCard(
 }
 
 @Composable
-private fun MarketOverview(now: Long) {
+private fun MarketOverview(now: Long, onSelectAsset: (StockAsset) -> Unit) {
     val changes = StockAsset.entries.map { it.changePercent(now) }
     val average = simulatedIndexChangePercent(now)
     val up = changes.count { it > 0.005 }
     val down = changes.count { it < -0.005 }
     val flat = changes.size - up - down
+    val ranked = StockAsset.entries.sortedByDescending { it.changePercent(now) }
+    val gainers = ranked.take(3)
+    val losers = ranked.takeLast(3).reversed()
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -3028,6 +3150,75 @@ private fun MarketOverview(now: Long) {
                     text = "$flat 平",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                MarketLeaderColumn(
+                    title = "领涨",
+                    assets = gainers,
+                    tint = UP_COLOR,
+                    now = now,
+                    onSelectAsset = onSelectAsset,
+                    modifier = Modifier.weight(1f),
+                )
+                MarketLeaderColumn(
+                    title = "领跌",
+                    assets = losers,
+                    tint = DOWN_COLOR,
+                    now = now,
+                    onSelectAsset = onSelectAsset,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/** 概览里的领涨/领跌快捷入口，点品种直接进详情页。 */
+@Composable
+private fun MarketLeaderColumn(
+    title: String,
+    assets: List<StockAsset>,
+    tint: Color,
+    now: Long,
+    onSelectAsset: (StockAsset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            fontWeight = FontWeight.SemiBold,
+        )
+        assets.forEach { asset ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onSelectAsset(asset) }
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = asset.displayName,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = formatPercent(asset.changePercent(now)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tint,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -3506,6 +3697,12 @@ private fun AssetDetailCard(
                     )
                 }
             }
+
+            Text(
+                text = asset.note,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             asset.currentEvent(now)?.let { event ->
                 val impact = asset.eventPriceImpact(now)
@@ -5625,7 +5822,9 @@ private fun OrdersSection(
     state: StockState,
     now: Long,
     onCancel: (StockOrder) -> Unit,
+    onCancelAll: () -> Unit,
 ) {
+    var confirmCancelAll by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -5638,6 +5837,18 @@ private fun OrdersSection(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (state.orders.size > 1) {
+                TextButton(
+                    onClick = { confirmCancelAll = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                ) {
+                    Text(
+                        text = "全部撤单",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         }
         state.orders.sortedByDescending { it.placedAt }.forEach { order ->
             val asset = StockAsset.fromId(order.assetId) ?: return@forEach
@@ -5724,10 +5935,42 @@ private fun OrdersSection(
             }
         }
     }
+    if (confirmCancelAll) {
+        AlertDialog(
+            onDismissRequest = { confirmCancelAll = false },
+            title = { Text("撤销全部委托") },
+            text = {
+                Text(
+                    text = "将撤销当前 ${state.orders.size} 笔委托，买入冻结的 " +
+                        "${state.orders.sumOf { it.frozenCoins }} 金币会全部退回可用资金。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmCancelAll = false
+                        onCancelAll()
+                    },
+                ) {
+                    Text("全部撤销")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancelAll = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
 }
 
 @Composable
-private fun TradeHistorySection(history: List<StockTrade>, now: Long) {
+private fun TradeHistorySection(
+    history: List<StockTrade>,
+    now: Long,
+    onShowAll: () -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -5736,10 +5979,18 @@ private fun TradeHistorySection(history: List<StockTrade>, now: Long) {
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "最近 ${history.size} 笔",
+                text = "共 ${history.size} 笔",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (history.isNotEmpty()) {
+                TextButton(
+                    onClick = onShowAll,
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                ) {
+                    Text("查看全部", style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
         if (history.isEmpty()) {
             Surface(
@@ -5758,90 +6009,180 @@ private fun TradeHistorySection(history: List<StockTrade>, now: Long) {
             }
         } else {
             history.take(10).forEach { trade ->
-                val asset = StockAsset.fromId(trade.assetId) ?: return@forEach
-                val isExpiry = trade.note.startsWith("到期") || trade.note == "合约到期交割"
-                val isDividend = trade.note == "现金分红"
-                val isForced = trade.note == "强制平仓"
-                val sideColor = when {
-                    isExpiry || isDividend -> GOLD_COLOR
-                    isForced -> MaterialTheme.colorScheme.error
-                    trade.isBuy -> UP_COLOR
-                    else -> DOWN_COLOR
-                }
-                val sideText = when {
-                    isExpiry -> "到期"
-                    isDividend -> "分红"
-                    isForced -> "强平"
-                    trade.note == "融券卖出" -> "融券"
-                    trade.note == "买券还券" -> "还券"
-                    trade.note == "开空" -> "开空"
-                    trade.note == "平空" -> "平空"
-                    else -> if (trade.isBuy) "买" else "卖"
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant,
-                    ),
+                TradeHistoryRow(trade = trade, now = now)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TradeHistoryRow(trade: StockTrade, now: Long) {
+    val asset = StockAsset.fromId(trade.assetId) ?: return
+    val isExpiry = trade.note.startsWith("到期") || trade.note == "合约到期交割"
+    val isDividend = trade.note == "现金分红"
+    val isForced = trade.note == "强制平仓"
+    val sideColor = when {
+        isExpiry || isDividend -> GOLD_COLOR
+        isForced -> MaterialTheme.colorScheme.error
+        trade.isBuy -> UP_COLOR
+        else -> DOWN_COLOR
+    }
+    val sideText = when {
+        isExpiry -> "到期"
+        isDividend -> "分红"
+        isForced -> "强平"
+        trade.note == "融券卖出" -> "融券"
+        trade.note == "买券还券" -> "还券"
+        trade.note == "开空" -> "开空"
+        trade.note == "平空" -> "平空"
+        else -> if (trade.isBuy) "买" else "卖"
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = sideColor.copy(alpha = 0.15f),
+            ) {
+                Text(
+                    text = sideText,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = sideColor,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = asset.displayName,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "${trade.quantity}${asset.unit} @ " +
+                        "${asset.priceText(trade.price)} · " +
+                        formatHistoryTime(trade.timeMillis, now) +
+                        if (trade.note.isNotBlank()) " · ${trade.note}" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "${formatCoins(trade.amount)} 金币",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val totalFee = trade.fee + trade.tax
+                Text(
+                    text = when {
+                        isDividend -> if (trade.tax > 0) "红利税 ${trade.tax}" else "免税到账"
+                        trade.isBuy -> "佣金 ${trade.fee}"
+                        else -> "费用 $totalFee"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/** 成交记录筛选：公司行为包含分红、送转、到期、强平与转股等非主动买卖记录。 */
+private enum class TradeHistoryFilter(val label: String) {
+    ALL("全部"),
+    BUY("买入"),
+    SELL("卖出"),
+    CORPORATE("公司行为"),
+}
+
+private fun StockTrade.isCorporateTrade(): Boolean = when {
+    note == "现金分红" ||
+        note == "合约到期交割" ||
+        note == "逆回购到期" ||
+        note == "每日结算强平" ||
+        note == "强制平仓" ||
+        note == "强赎自动赎回" ||
+        note == "回售" -> true
+
+    else -> note.endsWith("转股")
+}
+
+private fun StockTrade.matchesHistoryFilter(filter: TradeHistoryFilter): Boolean = when (filter) {
+    TradeHistoryFilter.ALL -> true
+    TradeHistoryFilter.BUY -> isBuy && !isCorporateTrade()
+    TradeHistoryFilter.SELL -> !isBuy && !isCorporateTrade()
+    TradeHistoryFilter.CORPORATE -> isCorporateTrade()
+}
+
+@Composable
+private fun TradeHistoryDialog(
+    history: List<StockTrade>,
+    now: Long,
+    onDismiss: () -> Unit,
+) {
+    var filter by remember { mutableStateOf(TradeHistoryFilter.ALL) }
+    val filtered = history.filter { it.matchesHistoryFilter(filter) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("成交记录") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    TradeHistoryFilter.entries.forEach { option ->
+                        FilterChip(
+                            selected = filter == option,
+                            onClick = { filter = option },
+                            label = {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                        )
+                    }
+                }
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = "这个筛选下还没有记录",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 400.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = sideColor.copy(alpha = 0.15f),
-                        ) {
-                            Text(
-                                text = sideText,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = sideColor,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Spacer(Modifier.width(9.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = asset.displayName,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = "${trade.quantity}${asset.unit} @ " +
-                                    "${asset.priceText(trade.price)} · " +
-                                    formatHistoryTime(trade.timeMillis, now) +
-                                    if (trade.note.isNotBlank()) " · ${trade.note}" else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "${formatCoins(trade.amount)} 金币",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            val totalFee = trade.fee + trade.tax
-                            Text(
-                                text = when {
-                                    isDividend -> if (trade.tax > 0) "红利税 ${trade.tax}" else "免税到账"
-                                    trade.isBuy -> "佣金 ${trade.fee}"
-                                    else -> "费用 $totalFee"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        filtered.forEach { trade ->
+                            TradeHistoryRow(trade = trade, now = now)
                         }
                     }
                 }
             }
-        }
-    }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭")
+            }
+        },
+    )
 }
 
 /**
