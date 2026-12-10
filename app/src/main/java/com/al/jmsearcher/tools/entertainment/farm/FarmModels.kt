@@ -183,7 +183,7 @@ internal enum class FarmEventType(
     MERCHANT(
         id = "merchant",
         title = "旅行商人",
-        description = "路过农场，留下 ${FarmState.MERCHANT_BONUS} 金币",
+        description = "路过农场，按农场规模留下一笔金币",
     ),
 }
 
@@ -357,6 +357,14 @@ internal data class FarmState(
     /** 丰收祭是否仍在生效。 */
     fun harvestBonusActive(now: Long): Boolean = now < harvestBonusExpiresAt
 
+    /**
+     * 旅行商人这次留下的金币。
+     *
+     * 约为下一级开垦费用的 40%，最低 60 金币：农场越大，商人跑一趟给得越多，
+     * 后期不会只剩下一个零头。已开垦到上限时按最后一级的费用计算。
+     */
+    val merchantBonus: Int get() = merchantBonusFor(gridSize)
+
     /** 这块作物现在收获能卖多少钱，丰收祭期间多加五成。 */
     fun harvestPrice(crop: CropType, now: Long): Int =
         if (harvestBonusActive(now)) {
@@ -385,7 +393,7 @@ internal data class FarmState(
                 harvestBonusExpiresAt =
                     maxOf(now, harvestBonusExpiresAt) + HARVEST_BONUS_MILLIS,
             )
-            FarmEventType.MERCHANT -> copy(coins = coins + MERCHANT_BONUS)
+            FarmEventType.MERCHANT -> copy(coins = coins + merchantBonus)
         }
         return applied.copy(lastEventAt = now)
     }
@@ -453,8 +461,22 @@ internal data class FarmState(
         /** 及时雨缩短的剩余等待比例。 */
         const val RAIN_SHORTEN_RATIO = 0.25f
 
-        /** 旅行商人送的金币。 */
+        /** 旅行商人的基础金币，也是 3×3 农场时的奖励。 */
         const val MERCHANT_BONUS = 60
+
+        /**
+         * 某个农场规模下旅行商人留下的金币。
+         *
+         * 取下一级开垦费用的 40%（最低 [MERCHANT_BONUS]）。3×3 时仍是 60，
+         * 4×4 为 240、5×5 为 540，之后随开垦费用一起增长；已开垦到上限时
+         * 按最后一级的费用计算，因此后期商人依然值得点。
+         */
+        fun merchantBonusFor(gridSize: Int): Int {
+            val side = gridSize.coerceIn(MIN_GRID_SIZE, MAX_GRID_SIZE)
+            val billedSide = if (side >= MAX_GRID_SIZE) MAX_GRID_SIZE - 1 else side
+            val nextCost = expansionCostFor(billedSide)
+            return maxOf(MERCHANT_BONUS, nextCost * 2 / 5)
+        }
 
         /**
          * 从 [gridSize]×[gridSize] 再扩一级的费用。

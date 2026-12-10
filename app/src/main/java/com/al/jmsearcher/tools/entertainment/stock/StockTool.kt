@@ -125,8 +125,23 @@ private val UP_COLOR = Color(0xFFFF6B6B)
 private val DOWN_COLOR = Color(0xFF4ECB71)
 private val GOLD_COLOR = Color(0xFFFFC94D)
 
-/** 涨跌竞猜的快捷下注金额。 */
-private val BET_STAKES = listOf(10, 50, 100)
+/**
+ * 涨跌竞猜的快捷下注金额：金额随可用金币自动升档。
+ *
+ * 初始档位是 10 / 50 / 100，金币到 1000 后升到 100 / 500 / 1000，
+ * 之后每多一位数再升一档；最高固定为 100 万 / 500 万 / 1000 万，
+ * 更大的金额可以用「自定义」输入或「全押」。这样前期能下得起，
+ * 后期也不会只剩几个零头可押。
+ */
+private fun betStakePresets(coins: Int): List<Int> {
+    var unit = 10
+    var threshold = 1_000
+    while (coins >= threshold && unit < 1_000_000) {
+        unit *= 10
+        threshold *= 10
+    }
+    return listOf(unit, unit * 5, unit * 10)
+}
 private val MA10_COLOR = Color(0xFF9FB4FF)
 private val BOLL_UPPER_COLOR = Color(0xFFFFA94D)
 private val BOLL_LOWER_COLOR = Color(0xFF64B5F6)
@@ -3719,8 +3734,12 @@ private fun IndexBetCard(
     onShowHistory: () -> Unit,
 ) {
     val active = state.activeBet
+    val stakes = remember(coins) { betStakePresets(coins) }
     var directionUp by remember { mutableStateOf(true) }
-    var stake by remember { mutableIntStateOf(BET_STAKES.first()) }
+    var stake by remember(coins) { mutableIntStateOf(stakes.first()) }
+    var customSelected by remember(coins) { mutableStateOf(false) }
+    var customAmount by rememberSaveable { mutableStateOf("") }
+    val customValue = customAmount.toIntOrNull()
     val settled = state.betWins + state.betLosses
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -3862,20 +3881,64 @@ private fun IndexBetCard(
                         },
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BET_STAKES.forEach { option ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    stakes.forEach { option ->
                         FilterChip(
-                            selected = stake == option,
-                            onClick = { stake = option },
+                            selected = !customSelected && stake == option,
+                            onClick = {
+                                customSelected = false
+                                stake = option
+                            },
                             enabled = option <= coins,
                             label = { Text("$option") },
                         )
                     }
                     FilterChip(
-                        selected = coins > 0 && stake == coins,
-                        onClick = { stake = coins },
+                        selected = customSelected,
+                        onClick = {
+                            customSelected = true
+                            stake = customValue?.takeIf { it in 1..coins } ?: 0
+                        },
+                        enabled = coins > 0,
+                        label = { Text("自定义") },
+                    )
+                    FilterChip(
+                        selected = !customSelected && coins > 0 && stake == coins,
+                        onClick = {
+                            customSelected = false
+                            stake = coins
+                        },
                         enabled = coins > 0,
                         label = { Text("全押") },
+                    )
+                }
+                if (customSelected) {
+                    val invalid = customAmount.isNotBlank() &&
+                        (customValue == null || customValue <= 0 || customValue > coins)
+                    OutlinedTextField(
+                        value = customAmount,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(9)
+                            customAmount = digits
+                            stake = digits.toIntOrNull()?.takeIf { it > 0 } ?: 0
+                        },
+                        label = { Text("自定义金额") },
+                        supportingText = {
+                            Text(
+                                if (invalid) {
+                                    "请输入 1–$coins 之间的金币数"
+                                } else {
+                                    "可下注 1–$coins 金币，也可以用「全押」"
+                                },
+                            )
+                        },
+                        isError = invalid,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 Button(
@@ -3884,10 +3947,11 @@ private fun IndexBetCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        if (coins >= stake && stake > 0) {
-                            "下注 $stake 金币 · ${if (directionUp) "看涨" else "看跌"}"
-                        } else {
-                            "金币不足，去农场收一轮"
+                        when {
+                            stake <= 0 ->
+                                if (customSelected) "请输入有效的下注金额" else "金币不足，去农场收一轮"
+                            coins < stake -> "金币不足，去农场收一轮"
+                            else -> "下注 $stake 金币 · ${if (directionUp) "看涨" else "看跌"}"
                         },
                     )
                 }

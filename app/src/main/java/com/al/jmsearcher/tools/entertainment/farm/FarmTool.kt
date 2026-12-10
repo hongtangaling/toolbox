@@ -400,7 +400,7 @@ object FarmTool : Tool {
                                 FarmEventType.HARVEST_BOON ->
                                     "丰收祭开始，2 小时内收获金币 +50%"
                                 FarmEventType.MERCHANT ->
-                                    "旅行商人路过，留下 ${FarmState.MERCHANT_BONUS} 金币"
+                                    "旅行商人路过，留下 ${latest.merchantBonus} 金币"
                             }
                             commit(result.state, detail, ToastKind.SUCCESS)
                         }
@@ -522,7 +522,8 @@ private fun FarmContent(
             text = "作物按真实时间生长，离开页面后仍在继续。" +
                 "点击地块操作：空地播种，生长中浇水，成熟（金色边框）后收获。" +
                 "开启「收获后自动补种」可以收完立刻种回同种作物；" +
-                "每两小时可以抽一次农场事件，及时雨、丰收祭和旅行商人轮番出现。",
+                "每两小时可以抽一次农场事件，及时雨、丰收祭和旅行商人轮番出现；" +
+                "农场开得越大，旅行商人留下的金币越多。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

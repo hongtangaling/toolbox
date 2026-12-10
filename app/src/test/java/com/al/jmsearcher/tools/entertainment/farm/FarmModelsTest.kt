@@ -423,9 +423,31 @@ class FarmModelsTest {
 
     @Test
     fun `旅行商人赠送金币并记录事件时间`() {
-        val state = FarmState().applyEvent(FarmEventType.MERCHANT, start)
-        assertEquals(50 + FarmState.MERCHANT_BONUS, state.coins)
+        val before = FarmState()
+        assertEquals(FarmState.MERCHANT_BONUS, before.merchantBonus)
+        val state = before.applyEvent(FarmEventType.MERCHANT, start)
+        assertEquals(50 + before.merchantBonus, state.coins)
         assertEquals(start, state.lastEventAt)
+    }
+
+    @Test
+    fun `旅行商人奖励随农场规模增长`() {
+        val small = FarmState()
+        val medium = FarmState(gridSize = 5, plots = List(25) { FarmPlot() })
+        val large = FarmState(gridSize = 20, plots = List(400) { FarmPlot() })
+        val maxed = FarmState(
+            gridSize = FarmState.MAX_GRID_SIZE,
+            plots = List(FarmState.MAX_GRID_SIZE * FarmState.MAX_GRID_SIZE) { FarmPlot() },
+        )
+
+        assertEquals(60, small.merchantBonus)
+        assertTrue(medium.merchantBonus > small.merchantBonus)
+        assertTrue(large.merchantBonus > medium.merchantBonus)
+        assertTrue(maxed.merchantBonus > large.merchantBonus)
+        assertEquals(132_540, maxed.merchantBonus)
+
+        val settled = large.applyEvent(FarmEventType.MERCHANT, start)
+        assertEquals(large.coins + large.merchantBonus, settled.coins)
     }
 
     @Test
