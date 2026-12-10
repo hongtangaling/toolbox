@@ -144,19 +144,16 @@ internal fun CoinPill(coins: Int) {
 }
 
 /**
- * 按余额给出常见的下注额。
+ * 按余额给出常见的下注额，5000 金币起步。
  *
- * 档位整体偏大，方便后期快速消耗农场赚来的金币；余额越高，单局上限越高。
+ * 余额不足 5000 时只能全押；余额越高，单局上限越高，方便快速消耗农场金币。
  */
 internal fun casinoStakePresets(coins: Int): List<Int> = when {
-    coins >= 10_000_000 -> listOf(100_000, 1_000_000, 5_000_000)
-    coins >= 1_000_000 -> listOf(10_000, 100_000, 500_000, 1_000_000)
-    coins >= 100_000 -> listOf(5_000, 10_000, 50_000, 100_000)
-    coins >= 20_000 -> listOf(1_000, 5_000, 10_000, 20_000)
-    coins >= 5_000 -> listOf(1_000, 2_000, 5_000)
-    coins >= 1_000 -> listOf(500, 1_000, 2_000)
-    coins >= 200 -> listOf(100, 200, 500)
-    else -> listOf(10, 50, 100)
+    coins >= 10_000_000 -> listOf(100_000, 500_000, 1_000_000, 5_000_000)
+    coins >= 1_000_000 -> listOf(50_000, 100_000, 500_000, 1_000_000)
+    coins >= 100_000 -> listOf(10_000, 50_000, 100_000)
+    coins >= 20_000 -> listOf(5_000, 10_000, 20_000)
+    else -> listOf(5_000, 10_000)
 }
 
 internal fun initialCasinoStake(coins: Int): Int =
@@ -193,6 +190,14 @@ internal fun CasinoBetSelector(
                 onClick = { onStake(coins) },
                 enabled = enabled && coins > 0,
                 label = { Text("全押") },
+            )
+        }
+        val entryStake = casinoStakePresets(coins).first()
+        if (coins < entryStake) {
+            Text(
+                text = "余额不足 $entryStake，本局只能全押；输光就回农场种一轮。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
