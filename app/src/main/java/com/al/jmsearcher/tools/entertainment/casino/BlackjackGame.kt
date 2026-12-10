@@ -1,20 +1,16 @@
 package com.al.jmsearcher.tools.entertainment.casino
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -490,8 +486,6 @@ internal fun BlackjackScreen(
     }
 }
 
-private data class ShownCard(val card: PlayingCard, val faceUp: Boolean)
-
 private fun blackjackOutcomeLabel(outcome: BlackjackOutcome?): String = when (outcome) {
     BlackjackOutcome.BLACKJACK -> "黑杰克"
     BlackjackOutcome.WIN -> "闲赢"
@@ -540,13 +534,13 @@ private fun BlackjackTable(
         }
 
         // 庄家在上、闲家在下，和赌场牌桌的视角一致。
-        BlackjackSeat(
+        TableSeat(
             label = "庄家",
             english = "DEALER",
-            total = dealerTotal,
+            badge = dealerTotal,
             accent = CasinoColors.Dealer,
             cards = dealerCards.mapIndexed { index, card ->
-                ShownCard(card, faceUp = index != 1 || holeRevealed)
+                TableCard(card, faceUp = index != 1 || holeRevealed)
             },
             highlighted = dealerHighlighted,
         )
@@ -558,97 +552,14 @@ private fun BlackjackTable(
             settled = settled,
         )
 
-        BlackjackSeat(
+        TableSeat(
             label = "闲家",
             english = "PLAYER",
-            total = playerTotal,
+            badge = playerTotal,
             accent = CasinoColors.Player,
-            cards = playerCards.map { ShownCard(it, faceUp = true) },
+            cards = playerCards.map { TableCard(it, faceUp = true) },
             highlighted = playerHighlighted,
         )
-    }
-}
-
-@Composable
-private fun BlackjackSeat(
-    label: String,
-    english: String,
-    total: String?,
-    accent: Color,
-    cards: List<ShownCard>,
-    highlighted: Boolean,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = if (highlighted) {
-            CasinoColors.Gold.copy(alpha = 0.10f)
-        } else {
-            Color.Transparent
-        },
-        border = if (highlighted) {
-            BorderStroke(1.dp, CasinoColors.Gold.copy(alpha = 0.65f))
-        } else {
-            null
-        },
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = accent,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = english,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.45f),
-                    letterSpacing = 1.2.sp,
-                )
-                if (total != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color.Black.copy(alpha = 0.28f),
-                    ) {
-                        Text(
-                            text = total,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CasinoColors.Gold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(TABLE_CARD_HEIGHT),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            ) {
-                cards.forEach { shown ->
-                    FlippingPlayingCard(
-                        card = shown.card,
-                        faceUp = shown.faceUp,
-                        width = TABLE_CARD_WIDTH,
-                        height = TABLE_CARD_HEIGHT,
-                    )
-                }
-                // 至少两张牌的位置，发牌时牌桌不会左右跳动。
-                repeat((2 - cards.size).coerceAtLeast(0)) {
-                    TableCardPlaceholder(
-                        width = TABLE_CARD_WIDTH,
-                        height = TABLE_CARD_HEIGHT,
-                    )
-                }
-            }
-        }
     }
 }
 

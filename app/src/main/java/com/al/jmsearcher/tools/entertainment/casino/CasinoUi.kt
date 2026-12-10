@@ -442,6 +442,97 @@ internal fun TableCardPlaceholder(
     )
 }
 
+/** 牌桌上的一手牌：牌面与是否翻开。 */
+internal data class TableCard(val card: PlayingCard, val faceUp: Boolean)
+
+/**
+ * 牌桌座位：庄家或闲家的标签、点数/牌型徽标和一手牌。
+ *
+ * [minSlots] 保证发牌前就占好位置，牌桌不会左右跳动。
+ */
+@Composable
+internal fun TableSeat(
+    label: String,
+    english: String,
+    badge: String?,
+    accent: Color,
+    cards: List<TableCard>,
+    highlighted: Boolean,
+    minSlots: Int = 2,
+    width: Dp = 44.dp,
+    height: Dp = 66.dp,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = if (highlighted) {
+            CasinoColors.Gold.copy(alpha = 0.10f)
+        } else {
+            Color.Transparent
+        },
+        border = if (highlighted) {
+            BorderStroke(1.dp, CasinoColors.Gold.copy(alpha = 0.65f))
+        } else {
+            null
+        },
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = accent,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = english,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.45f),
+                    letterSpacing = 1.2.sp,
+                )
+                if (badge != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.28f),
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CasinoColors.Gold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(height),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            ) {
+                cards.forEach { shown ->
+                    FlippingPlayingCard(
+                        card = shown.card,
+                        faceUp = shown.faceUp,
+                        width = width,
+                        height = height,
+                    )
+                }
+                repeat((minSlots - cards.size).coerceAtLeast(0)) {
+                    TableCardPlaceholder(width = width, height = height)
+                }
+            }
+        }
+    }
+}
+
 /** 牌靴：几张叠在一起的牌背，增加牌桌氛围。 */
 @Composable
 internal fun CardShoe() {

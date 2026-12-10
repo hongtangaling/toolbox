@@ -206,111 +206,27 @@ private fun BaccaratTable(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            BaccaratSeat(
+            TableSeat(
                 label = "闲",
                 english = "PLAYER",
-                total = if (playerCards.isEmpty()) null else baccaratTotal(playerCards),
+                badge = if (playerCards.isEmpty()) null else "${baccaratTotal(playerCards)} 点",
                 accent = CasinoColors.Player,
-                cards = playerCards,
+                cards = playerCards.map { TableCard(it, faceUp = true) },
                 highlighted = winner == BaccaratBet.PLAYER,
                 modifier = Modifier.weight(1f),
             )
-            BaccaratSeat(
+            TableSeat(
                 label = "庄",
                 english = "BANKER",
-                total = if (bankerCards.isEmpty()) null else baccaratTotal(bankerCards),
+                badge = if (bankerCards.isEmpty()) null else "${baccaratTotal(bankerCards)} 点",
                 accent = CasinoColors.Dealer,
-                cards = bankerCards,
+                cards = bankerCards.map { TableCard(it, faceUp = true) },
                 highlighted = winner == BaccaratBet.BANKER,
                 modifier = Modifier.weight(1f),
             )
         }
 
         BaccaratCallRow(result = result, dealing = dealing)
-    }
-}
-
-@Composable
-private fun BaccaratSeat(
-    label: String,
-    english: String,
-    total: Int?,
-    accent: Color,
-    cards: List<PlayingCard>,
-    highlighted: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = if (highlighted) {
-            CasinoColors.Gold.copy(alpha = 0.10f)
-        } else {
-            Color.Transparent
-        },
-        border = if (highlighted) {
-            BorderStroke(1.dp, CasinoColors.Gold.copy(alpha = 0.65f))
-        } else {
-            null
-        },
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = accent,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = english,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.45f),
-                    letterSpacing = 1.2.sp,
-                )
-                if (total != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color.Black.copy(alpha = 0.28f),
-                    ) {
-                        Text(
-                            text = "$total 点",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CasinoColors.Gold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(TABLE_CARD_HEIGHT),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            ) {
-                cards.forEach { card ->
-                    FlippingPlayingCard(
-                        card = card,
-                        faceUp = true,
-                        width = TABLE_CARD_WIDTH,
-                        height = TABLE_CARD_HEIGHT,
-                    )
-                }
-                // 前两张牌始终预留位置，发牌时牌桌不会左右跳动。
-                repeat((2 - cards.size).coerceAtLeast(0)) {
-                    TableCardPlaceholder(
-                        width = TABLE_CARD_WIDTH,
-                        height = TABLE_CARD_HEIGHT,
-                    )
-                }
-            }
-        }
     }
 }
 
