@@ -84,6 +84,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
@@ -842,8 +843,11 @@ private fun IsometricFarm(
     )
     val latestState by rememberUpdatedState(state)
     val latestOnPlotClick by rememberUpdatedState(onPlotClick)
-    var viewScale by remember { mutableFloatStateOf(MIN_FARM_VIEW_SCALE) }
-    var viewOffset by remember { mutableStateOf(Offset.Zero) }
+    // 大农场默认按 5×5 的格子大小放大显示；玩家仍可双指缩到 1× 看全图。
+    val baseScale = baseFarmViewScale(state.gridSize)
+    val maxScale = baseScale * MAX_FARM_VIEW_SCALE
+    var viewScale by remember(state.gridSize) { mutableFloatStateOf(baseScale) }
+    var viewOffset by remember(state.gridSize) { mutableStateOf(Offset.Zero) }
 
     val boardTop = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
     val boardMid = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.05f)
@@ -886,13 +890,13 @@ private fun IsometricFarm(
                         }
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(state.gridSize) {
                     detectFarmGestures(
                         getScale = { viewScale },
                         onZoomPan = { centroid, pan, zoom, viewSize ->
                             val oldScale = viewScale
                             val newScale = (oldScale * zoom)
-                                .coerceIn(MIN_FARM_VIEW_SCALE, MAX_FARM_VIEW_SCALE)
+                                .coerceIn(MIN_FARM_VIEW_SCALE, maxScale)
                             val nextOffset = zoomViewOffset(
                                 offset = viewOffset,
                                 oldScale = oldScale,
@@ -920,6 +924,14 @@ private fun IsometricFarm(
                     )
                 },
         ) {
+            // 放大查看时只画视口内的地块，几十×几十的大农场也不会逐帧
+            // 遍历全部地块；1× 看全图时视口就是整块画布，行为与原来一致。
+            val visible = Rect(
+                left = -viewOffset.x / viewScale,
+                top = -viewOffset.y / viewScale,
+                right = (size.width - viewOffset.x) / viewScale,
+                bottom = (size.height - viewOffset.y) / viewScale,
+            )
             withTransform({
                 translate(viewOffset.x, viewOffset.y)
                 scale(viewScale, viewScale, pivot = Offset.Zero)
@@ -935,6 +947,7 @@ private fun IsometricFarm(
                     now = now,
                     cropImages = cropImages,
                     readyScale = readyScale,
+                    visible = visible,
                 )
             }
         }
@@ -1001,7 +1014,18 @@ private fun IsometricFarm(
 }
 
 private const val MIN_FARM_VIEW_SCALE = 1f
+
+/** 相对默认视角的最大放大倍率。 */
 private const val MAX_FARM_VIEW_SCALE = 3f
+
+/**
+ * 大农场的默认视角：保持与 5×5 时相近的格子大小。
+ *
+ * 3×3 到 5×5 仍按 1× 显示；6×6 起按 `边长 / 5` 放大，玩家一进来就能
+ * 看清作物，想纵览全图仍可缩回 1×。
+ */
+private fun baseFarmViewScale(gridSize: Int): Float =
+    maxOf(MIN_FARM_VIEW_SCALE, gridSize / 5f)
 
 /** 用户指定的深色泥土基色。 */
 private val SOIL_COLOR = Color(0xFF260808)
@@ -1110,16 +1134,27 @@ private fun DrawScope.drawIsometricFarm(
     now: Long,
     cropImages: List<ImageBitmap?>,
     readyScale: Float,
+    visible: Rect? = null,
 ) {
     val halfWidth = layout.halfTileWidth * (1f - layout.tileGapRatio)
     val halfHeight = layout.halfTileHeight * (1f - layout.tileGapRatio)
     val depth = layout.blockDepth
+    // 作物向上伸出、土层向下延伸，裁剪时要留出这部分余量。
+    val cullMargin = layout.cropSize + depth
 
     layout.drawOrder().forEach { index ->
         val column = index % layout.columns
         val row = index / layout.columns
         val centerX = layout.centerX(column, row)
         val centerY = layout.centerY(column, row)
+        if (visible != null &&
+            (centerX + cullMargin < visible.left ||
+                centerX - cullMargin > visible.right ||
+                centerY + cullMargin < visible.top ||
+                centerY - cullMargin > visible.bottom)
+        ) {
+            return@forEach
+        }
         val plot = state.plots[index]
         val mature = plot.isMature(now)
 

@@ -48,11 +48,22 @@ internal class FarmIsoLayout(
     fun centerY(column: Int, row: Int): Float =
         topMargin + (column + row) * halfTileHeight
 
-    /** 由远到近的绘制顺序：`column + row` 越小越靠后。 */
-    fun drawOrder(): List<Int> =
-        (0 until rows * columns).sortedBy { index ->
-            (index % columns) + (index / columns)
+    /**
+     * 由远到近的绘制顺序：`column + row` 越小越靠后。
+     *
+     * 直接按斜线生成，避免大农场每次重绘都做一次 O(n log n) 排序。
+     */
+    fun drawOrder(): List<Int> {
+        val order = ArrayList<Int>(columns * rows)
+        for (sum in 0..(columns + rows - 2)) {
+            val firstRow = maxOf(0, sum - columns + 1)
+            val lastRow = minOf(rows - 1, sum)
+            for (row in firstRow..lastRow) {
+                order += row * columns + (sum - row)
+            }
         }
+        return order
+    }
 
     /**
      * 找到点击位置对应的地块下标；没有命中时返回 null。

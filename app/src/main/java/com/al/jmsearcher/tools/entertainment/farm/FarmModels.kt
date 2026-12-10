@@ -198,7 +198,9 @@ internal data class FarmPlot(
 /**
  * 整个农场的存档状态。
  *
- * [gridSize] 是当前农场边长：初始 3×3，花金币可逐级扩到 5×5。
+ * [gridSize] 是当前农场边长：初始 3×3，可以花金币持续开垦到
+ * [MAX_GRID_SIZE]×[MAX_GRID_SIZE]。旧存档里的 3×3、4×4、5×5 会原样读取，
+ * 开垦费用也从原来的 150 / 600 金币顺延，不影响已有进度。
  * 所有时间都以调用方传入的 [now]（毫秒时间戳）为准，方便单元测试，
  * 也不依赖设备时钟之外的任何服务。
  */
@@ -291,7 +293,8 @@ internal data class FarmState(
      * 开垦新土地：金币足够时把边长加一，并把已有作物平移到新网格的左上角。
      *
      * 旧地块的行列保持不变，因此扩展后新增的土地出现在农场的前方两侧，
-     * 已种下的作物仍然属于原来的行列，不会丢失。
+     * 已种下的作物仍然属于原来的行列，不会丢失。扩展不重置存档，3×3 到
+     * [MAX_GRID_SIZE]×[MAX_GRID_SIZE] 只是同一个列表按行优先增长。
      */
     fun expand(): FarmState {
         if (isFullyExpanded || coins < expansionCost) return this
@@ -399,7 +402,14 @@ internal data class FarmState(
 
     companion object {
         const val MIN_GRID_SIZE = 3
-        const val MAX_GRID_SIZE = 5
+
+        /**
+         * 农场边长的安全上限。
+         *
+         * 正常游玩要连续开垦几十轮才能达到；保留上限是为了避免异常存档或
+         * 无限增长把地块列表与绘制量撑爆。旧存档的 3×3、4×4、5×5 不受影响。
+         */
+        const val MAX_GRID_SIZE = 50
 
         /** 最便宜的种子价格，也是破产保护补发的最低金币数。 */
         val MIN_SEED_COST: Int = CropType.entries.minOf { it.seedCost }
@@ -426,9 +436,19 @@ internal data class FarmState(
         /** 旅行商人送的金币。 */
         const val MERCHANT_BONUS = 60
 
-        private val EXPANSION_COSTS = mapOf(3 to 150, 4 to 600)
-
-        fun expansionCostFor(gridSize: Int): Int = EXPANSION_COSTS[gridSize] ?: 0
+        /**
+         * 从 [gridSize]×[gridSize] 再扩一级的费用。
+         *
+         * 3→4 仍为 150、4→5 仍为 600，和旧版本完全一致；之后按
+         * `150 × (边长 − 2)²` 继续增长（5→6 为 1350、6→7 为 2400……），
+         * 每轮新增的地越多、单价越高，但农场总收入也会随地块数增长，
+         * 不会出现「开到某一轮就再也攒不够」的死局。
+         */
+        fun expansionCostFor(gridSize: Int): Int {
+            if (gridSize >= MAX_GRID_SIZE) return 0
+            val side = gridSize.coerceAtLeast(MIN_GRID_SIZE)
+            return 150 * (side - 2) * (side - 2)
+        }
 
         fun waterBonusMillis(crop: CropType): Long =
             (crop.growMillis * WATER_BONUS_RATIO).toLong()

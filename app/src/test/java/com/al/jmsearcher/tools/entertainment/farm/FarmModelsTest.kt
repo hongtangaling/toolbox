@@ -176,13 +176,28 @@ class FarmModelsTest {
     }
 
     @Test
-    fun `最多开垦到五乘五`() {
-        val state = FarmState(coins = 10_000).expand().expand()
-        assertEquals(5, state.gridSize)
-        assertEquals(25, state.plots.size)
+    fun `开垦不再止步于五乘五`() {
+        var state = FarmState(coins = 30_000)
+        repeat(5) { state = state.expand() }
+        assertEquals(8, state.gridSize)
+        assertEquals(64, state.plots.size)
+        assertFalse(state.isFullyExpanded)
+        // 3→4 150、4→5 600、5→6 1350、6→7 2400、7→8 3750，与旧版前两级一致。
+        assertEquals(30_000 - 8_250, state.coins)
+        assertEquals(150 * 36, state.expansionCost)
+    }
+
+    @Test
+    fun `达到安全上限后不再开垦`() {
+        val max = FarmState.MAX_GRID_SIZE
+        val state = FarmState(
+            coins = 1_000_000,
+            gridSize = max,
+            plots = List(max * max) { FarmPlot() },
+        )
         assertTrue(state.isFullyExpanded)
+        assertEquals(0, state.expansionCost)
         assertEquals(state, state.expand())
-        assertEquals(10_000 - 150 - 600, state.coins)
     }
 
     @Test
