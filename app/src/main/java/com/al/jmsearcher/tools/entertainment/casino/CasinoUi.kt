@@ -1,7 +1,10 @@
 package com.al.jmsearcher.tools.entertainment.casino
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,9 +34,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.al.jmsearcher.R
 
 internal object CasinoColors {
     val Felt = Color(0xFF0E3B2E)
@@ -201,50 +207,94 @@ internal fun PlayingCardView(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier.size(width = 52.dp, height = 74.dp),
+        modifier = modifier.size(width = 58.dp, height = 85.dp),
         shape = RoundedCornerShape(8.dp),
-        color = if (faceDown) CasinoColors.FeltDark else CasinoColors.CardFace,
-        border = BorderStroke(
-            1.dp,
-            if (faceDown) CasinoColors.Gold.copy(alpha = 0.5f)
-            else Color.Black.copy(alpha = 0.18f),
-        ),
-        shadowElevation = 2.dp,
+        color = Color.Transparent,
+        shadowElevation = 3.dp,
     ) {
-        if (faceDown) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = "✦",
-                    color = CasinoColors.Gold,
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier.padding(6.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = card.label,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = if (card.suit.isRed) CasinoColors.CardRed else CasinoColors.CardBlack,
-                )
-                Text(
-                    text = card.suit.symbol,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = if (card.suit.isRed) CasinoColors.CardRed else CasinoColors.CardBlack,
-                )
-                Text(
-                    text = card.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (card.suit.isRed) CasinoColors.CardRed else CasinoColors.CardBlack,
-                    modifier = Modifier.align(Alignment.End),
-                )
-            }
-        }
+        Image(
+            painter = painterResource(
+                if (faceDown) R.drawable.card_back else cardDrawableRes(card),
+            ),
+            contentDescription = if (faceDown) "牌背" else "${card.label}${card.suit.symbol}",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
+
+/** 牌面按 rank 1..13（A、2..10、J、Q、K）索引到 drawable。 */
+@DrawableRes
+private fun cardDrawableRes(card: PlayingCard): Int = when (card.suit) {
+    CardSuit.SPADE -> CARD_SPADES
+    CardSuit.HEART -> CARD_HEARTS
+    CardSuit.CLUB -> CARD_CLUBS
+    CardSuit.DIAMOND -> CARD_DIAMONDS
+}[card.rank - 1]
+
+private val CARD_SPADES = intArrayOf(
+    R.drawable.card_ace_of_spades,
+    R.drawable.card_2_of_spades,
+    R.drawable.card_3_of_spades,
+    R.drawable.card_4_of_spades,
+    R.drawable.card_5_of_spades,
+    R.drawable.card_6_of_spades,
+    R.drawable.card_7_of_spades,
+    R.drawable.card_8_of_spades,
+    R.drawable.card_9_of_spades,
+    R.drawable.card_10_of_spades,
+    R.drawable.card_jack_of_spades,
+    R.drawable.card_queen_of_spades,
+    R.drawable.card_king_of_spades,
+)
+
+private val CARD_HEARTS = intArrayOf(
+    R.drawable.card_ace_of_hearts,
+    R.drawable.card_2_of_hearts,
+    R.drawable.card_3_of_hearts,
+    R.drawable.card_4_of_hearts,
+    R.drawable.card_5_of_hearts,
+    R.drawable.card_6_of_hearts,
+    R.drawable.card_7_of_hearts,
+    R.drawable.card_8_of_hearts,
+    R.drawable.card_9_of_hearts,
+    R.drawable.card_10_of_hearts,
+    R.drawable.card_jack_of_hearts,
+    R.drawable.card_queen_of_hearts,
+    R.drawable.card_king_of_hearts,
+)
+
+private val CARD_CLUBS = intArrayOf(
+    R.drawable.card_ace_of_clubs,
+    R.drawable.card_2_of_clubs,
+    R.drawable.card_3_of_clubs,
+    R.drawable.card_4_of_clubs,
+    R.drawable.card_5_of_clubs,
+    R.drawable.card_6_of_clubs,
+    R.drawable.card_7_of_clubs,
+    R.drawable.card_8_of_clubs,
+    R.drawable.card_9_of_clubs,
+    R.drawable.card_10_of_clubs,
+    R.drawable.card_jack_of_clubs,
+    R.drawable.card_queen_of_clubs,
+    R.drawable.card_king_of_clubs,
+)
+
+private val CARD_DIAMONDS = intArrayOf(
+    R.drawable.card_ace_of_diamonds,
+    R.drawable.card_2_of_diamonds,
+    R.drawable.card_3_of_diamonds,
+    R.drawable.card_4_of_diamonds,
+    R.drawable.card_5_of_diamonds,
+    R.drawable.card_6_of_diamonds,
+    R.drawable.card_7_of_diamonds,
+    R.drawable.card_8_of_diamonds,
+    R.drawable.card_9_of_diamonds,
+    R.drawable.card_10_of_diamonds,
+    R.drawable.card_jack_of_diamonds,
+    R.drawable.card_queen_of_diamonds,
+    R.drawable.card_king_of_diamonds,
+)
 
 @Composable
 internal fun PlayingCardRow(
@@ -254,7 +304,7 @@ internal fun PlayingCardRow(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier,
+        modifier = modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         cards.forEachIndexed { index, card ->
