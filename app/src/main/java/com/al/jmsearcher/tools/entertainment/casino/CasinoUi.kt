@@ -1,0 +1,344 @@
+package com.al.jmsearcher.tools.entertainment.casino
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.MonetizationOn
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+
+internal object CasinoColors {
+    val Felt = Color(0xFF0E3B2E)
+    val FeltDark = Color(0xFF08261D)
+    val Gold = Color(0xFFE9C46A)
+    val Win = Color(0xFF4ECB71)
+    val Lose = Color(0xFFFF6B6B)
+    val Push = Color(0xFF9AA5B1)
+    val CardRed = Color(0xFFD64545)
+    val CardBlack = Color(0xFF1F2933)
+    val CardFace = Color(0xFFF7F3E8)
+}
+
+/** 娱乐场子页面统一布局：返回大厅、标题、金币余额与可滚动内容。 */
+@Composable
+internal fun CasinoGameLayout(
+    title: String,
+    subtitle: String,
+    coins: Int,
+    onBack: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = "返回娱乐场大厅",
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            CoinPill(coins)
+        }
+        content()
+    }
+}
+
+@Composable
+internal fun CoinPill(coins: Int) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = CasinoColors.Gold.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, CasinoColors.Gold.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.MonetizationOn,
+                contentDescription = null,
+                tint = CasinoColors.Gold,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = "$coins",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = CasinoColors.Gold,
+            )
+        }
+    }
+}
+
+/** 按余额给出四档常见下注额，避免后期只能押零头。 */
+internal fun casinoStakePresets(coins: Int): List<Int> = when {
+    coins >= 100_000 -> listOf(100, 1_000, 5_000, 10_000)
+    coins >= 10_000 -> listOf(100, 500, 1_000, 5_000)
+    coins >= 1_000 -> listOf(50, 100, 500, 1_000)
+    else -> listOf(10, 50, 100)
+}
+
+internal fun initialCasinoStake(coins: Int): Int =
+    minOf(casinoStakePresets(coins).first(), coins).coerceAtLeast(1)
+
+@Composable
+internal fun CasinoBetSelector(
+    coins: Int,
+    stake: Int,
+    onStake: (Int) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "下注金额",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            casinoStakePresets(coins).forEach { option ->
+                FilterChip(
+                    selected = stake == option,
+                    onClick = { onStake(option) },
+                    enabled = option <= coins,
+                    label = { Text("$option") },
+                )
+            }
+            FilterChip(
+                selected = coins > 0 && stake == coins,
+                onClick = { onStake(coins) },
+                enabled = coins > 0,
+                label = { Text("全押") },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CasinoResultBanner(
+    title: String,
+    detail: String,
+    tone: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = tone.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, tone.copy(alpha = 0.35f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = tone,
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PlayingCardView(
+    card: PlayingCard,
+    faceDown: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.size(width = 52.dp, height = 74.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = if (faceDown) CasinoColors.FeltDark else CasinoColors.CardFace,
+        border = BorderStroke(
+            1.dp,
+            if (faceDown) CasinoColors.Gold.copy(alpha = 0.5f)
+            else Color.Black.copy(alpha = 0.18f),
+        ),
+        shadowElevation = 2.dp,
+    ) {
+        if (faceDown) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = "✦",
+                    color = CasinoColors.Gold,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.padding(6.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = card.label,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (card.suit.isRed) CasinoColors.CardRed else CasinoColors.CardBlack,
+                )
+                Text(
+                    text = card.suit.symbol,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = if (card.suit.isRed) CasinoColors.CardRed else CasinoColors.CardBlack,
+                )
+                Text(
+                    text = card.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (card.suit.isRed) CasinoColors.CardRed else CasinoColors.CardBlack,
+                    modifier = Modifier.align(Alignment.End),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlayingCardRow(
+    cards: List<PlayingCard>,
+    hideSecond: Boolean = false,
+    faceDownAll: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        cards.forEachIndexed { index, card ->
+            PlayingCardView(
+                card = card,
+                faceDown = faceDownAll || (hideSecond && index == 1),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun RuleNote(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Start,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/** 绿色毡面风格的容器，用来承载牌桌区域。 */
+@Composable
+internal fun FeltPanel(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = CasinoColors.Felt,
+        border = BorderStroke(1.dp, CasinoColors.Gold.copy(alpha = 0.22f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun PlayerSeat(
+    label: String,
+    total: String? = null,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White.copy(alpha = 0.86f),
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (total != null) {
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.Black.copy(alpha = 0.25f),
+            ) {
+                Text(
+                    text = total,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CasinoColors.Gold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun EmptyTableHint(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(120.dp)
+            .background(Color.Black.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White.copy(alpha = 0.6f),
+        )
+    }
+}
