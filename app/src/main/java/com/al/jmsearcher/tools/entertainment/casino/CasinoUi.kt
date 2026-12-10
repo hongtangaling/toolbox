@@ -38,6 +38,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.al.jmsearcher.R
 
@@ -64,6 +65,8 @@ internal fun CasinoGameLayout(
     coins: Int,
     /** 固定在滚动区上方的内容，例如轮盘盘面；其余下注项仍然可滚动。 */
     pinnedContent: (@Composable ColumnScope.() -> Unit)? = null,
+    /** 固定在滚动区下方的操作区，例如百家乐的开牌按钮。 */
+    bottomContent: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -112,6 +115,17 @@ internal fun CasinoGameLayout(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             content = content,
         )
+        if (bottomContent != null) {
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                content = bottomContent,
+            )
+        }
     }
 }
 
@@ -240,9 +254,11 @@ internal fun PlayingCardView(
     card: PlayingCard,
     faceDown: Boolean = false,
     modifier: Modifier = Modifier,
+    width: Dp = 58.dp,
+    height: Dp = 85.dp,
 ) {
     Surface(
-        modifier = modifier.size(width = 58.dp, height = 85.dp),
+        modifier = modifier.size(width = width, height = height),
         shape = RoundedCornerShape(8.dp),
         color = Color.Transparent,
         shadowElevation = 3.dp,
