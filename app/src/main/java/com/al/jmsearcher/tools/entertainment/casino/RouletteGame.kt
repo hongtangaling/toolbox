@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -91,7 +90,6 @@ internal fun RouletteScreen(
     val ballAngle = remember { Animatable(-90f) }
     val ballDrop = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val scrollState = rememberScrollState()
 
     CasinoGameLayout(
         title = "轮盘",
@@ -102,58 +100,62 @@ internal fun RouletteScreen(
             else -> "0–36 单零轮盘，红黑、单双、大小或单号"
         },
         coins = coins,
-        scrollState = scrollState,
-    ) {
-        FeltPanel {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                RouletteWheel(
-                    wheelAngle = wheelAngle,
-                    ballAngle = ballAngle,
-                    ballDrop = ballDrop,
-                    resultNumber = if (spinning) null else round?.number,
-                    modifier = Modifier.size(240.dp),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                when {
-                    spinning -> Text(
-                        text = "小球转动中…",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = CasinoColors.Gold.copy(alpha = 0.85f),
+        // 盘面固定在上方，滚动下注区时也能完整看到小球转动和落点。
+        pinnedContent = {
+            FeltPanel {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    RouletteWheel(
+                        wheelAngle = wheelAngle,
+                        ballAngle = ballAngle,
+                        ballDrop = ballDrop,
+                        resultNumber = if (spinning) null else round?.number,
+                        modifier = Modifier.size(190.dp),
                     )
-                    round == null -> Text(
-                        text = "选好投注项和金额，转一次轮盘",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.6f),
-                    )
-                    else -> {
-                        Text(
-                            text = "${round?.number}",
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = when {
-                                round?.number == 0 -> CasinoColors.Gold
-                                round?.number?.let(::isRouletteRed) == true -> CasinoColors.Lose
-                                else -> Color.White
-                            },
+                }
+                Row(
+                    // 固定高度，避免「转动中」与开奖数字之间切换时盘面上下跳动。
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when {
+                        spinning -> Text(
+                            text = "小球转动中…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CasinoColors.Gold.copy(alpha = 0.85f),
                         )
-                        Text(
-                            text = round?.colorLabel.orEmpty(),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White.copy(alpha = 0.8f),
+                        round == null -> Text(
+                            text = "选好投注项和金额，转一次轮盘",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.6f),
                         )
+                        else -> {
+                            Text(
+                                text = "${round?.number}",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = when {
+                                    round?.number == 0 -> CasinoColors.Gold
+                                    round?.number?.let(::isRouletteRed) == true -> CasinoColors.Lose
+                                    else -> Color.White
+                                },
+                            )
+                            Text(
+                                text = round?.colorLabel.orEmpty(),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White.copy(alpha = 0.8f),
+                            )
+                        }
                     }
                 }
             }
-        }
-
+        },
+    ) {
         round?.let { result ->
             CasinoResultBanner(
                 title = when {
@@ -237,37 +239,34 @@ internal fun RouletteScreen(
                     val targetBall = ballAngle.value - ballTravel
 
                     scope.launch {
-                        // 下注区在轮盘下方，先滚回顶部看完整的转动过程，结算短暂展示后再回到按钮。
-                        scrollState.animateScrollTo(0)
-                        coroutineScope {
-                            launch {
-                                wheelAngle.animateTo(
-                                    targetValue = targetWheel,
-                                    animationSpec = tween(ROULETTE_SPIN_MS, easing = RouletteSpinEasing),
-                                )
+                        try {
+                            coroutineScope {
+                                launch {
+                                    wheelAngle.animateTo(
+                                        targetValue = targetWheel,
+                                        animationSpec = tween(ROULETTE_SPIN_MS, easing = RouletteSpinEasing),
+                                    )
+                                }
+                                launch {
+                                    ballAngle.animateTo(
+                                        targetValue = targetBall,
+                                        animationSpec = tween(ROULETTE_SPIN_MS, easing = RouletteSpinEasing),
+                                    )
+                                }
+                                launch {
+                                    // 小球先回到外圈轨道，最后 640ms 再落进号码格。
+                                    ballDrop.animateTo(0f, tween(220))
+                                    delay(ROULETTE_SPIN_MS - 220L - 640L)
+                                    ballDrop.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(640, easing = FastOutSlowInEasing),
+                                    )
+                                }
                             }
-                            launch {
-                                ballAngle.animateTo(
-                                    targetValue = targetBall,
-                                    animationSpec = tween(ROULETTE_SPIN_MS, easing = RouletteSpinEasing),
-                                )
-                            }
-                            launch {
-                                // 小球先回到外圈轨道，最后 640ms 再落进号码格。
-                                ballDrop.animateTo(0f, tween(220))
-                                delay(ROULETTE_SPIN_MS - 220L - 640L)
-                                ballDrop.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(640, easing = FastOutSlowInEasing),
-                                )
-                            }
-                        }
-                        round = result
-                        spinning = false
-                        delay(1400)
-                        // 用户若已自行滚动查看结果，就不再抢回位置。
-                        if (scrollState.value < 40 && !scrollState.isScrollInProgress) {
-                            scrollState.animateScrollTo(scrollState.maxValue)
+                        } finally {
+                            // 无论动画是否被打断都不能把页面锁死在「转动中」。
+                            round = result
+                            spinning = false
                         }
                     }
                 }
