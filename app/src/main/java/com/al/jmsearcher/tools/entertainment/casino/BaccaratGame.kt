@@ -1,11 +1,6 @@
 package com.al.jmsearcher.tools.entertainment.casino
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,10 +10,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,7 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,17 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.al.jmsearcher.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.random.Random
@@ -60,7 +45,6 @@ import kotlin.random.Random
 private val TABLE_CARD_WIDTH = 44.dp
 private val TABLE_CARD_HEIGHT = 66.dp
 private const val DEAL_INTERVAL_MS = 260L
-private const val CARD_FLIP_MS = 340
 
 /** 珠盘路里庄/闲/和的实心颜色，比座位强调色更深，方便看清白字。 */
 private val BeadPlayer = Color(0xFF3E6FC7)
@@ -214,7 +198,7 @@ private fun BaccaratTable(
                 letterSpacing = 1.6.sp,
             )
             Spacer(Modifier.weight(1f))
-            ShoeStack()
+            CardShoe()
         }
 
         // 像真实牌桌一样，闲在左、庄在右，两家牌并排摆放。
@@ -310,82 +294,21 @@ private fun BaccaratSeat(
                     .height(TABLE_CARD_HEIGHT),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             ) {
-                cards.forEach { card -> DealtCard(card) }
+                cards.forEach { card ->
+                    FlippingPlayingCard(
+                        card = card,
+                        faceUp = true,
+                        width = TABLE_CARD_WIDTH,
+                        height = TABLE_CARD_HEIGHT,
+                    )
+                }
                 // 前两张牌始终预留位置，发牌时牌桌不会左右跳动。
-                repeat((2 - cards.size).coerceAtLeast(0)) { TableCardPlaceholder() }
-            }
-        }
-    }
-}
-
-/** 一张从牌背翻到牌面的牌。 */
-@Composable
-private fun DealtCard(card: PlayingCard) {
-    val rotation = remember { Animatable(180f) }
-    LaunchedEffect(card) {
-        rotation.animateTo(
-            targetValue = 0f,
-            animationSpec = tween(CARD_FLIP_MS, easing = FastOutSlowInEasing),
-        )
-    }
-    Box(
-        modifier = Modifier
-            .size(width = TABLE_CARD_WIDTH, height = TABLE_CARD_HEIGHT)
-            .graphicsLayer {
-                rotationY = rotation.value
-                cameraDistance = 14f * density
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (rotation.value <= 90f) {
-            PlayingCardView(
-                card = card,
-                width = TABLE_CARD_WIDTH,
-                height = TABLE_CARD_HEIGHT,
-            )
-        } else {
-            // 牌背反向旋转 180°，翻到一半时不会出现镜像图案。
-            PlayingCardView(
-                card = card,
-                faceDown = true,
-                width = TABLE_CARD_WIDTH,
-                height = TABLE_CARD_HEIGHT,
-                modifier = Modifier.graphicsLayer { rotationY = 180f },
-            )
-        }
-    }
-}
-
-@Composable
-private fun TableCardPlaceholder() {
-    Box(
-        modifier = Modifier
-            .size(width = TABLE_CARD_WIDTH, height = TABLE_CARD_HEIGHT)
-            .background(Color.White.copy(alpha = 0.03f), RoundedCornerShape(7.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(7.dp)),
-    )
-}
-
-/** 牌靴：几张叠在一起的牌背，增加牌桌氛围。 */
-@Composable
-private fun ShoeStack() {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = "牌靴",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.42f),
-        )
-        Spacer(Modifier.width(6.dp))
-        Box(modifier = Modifier.size(width = 42.dp, height = 30.dp)) {
-            repeat(3) { index ->
-                Image(
-                    painter = painterResource(R.drawable.card_back),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .offset(x = (index * 7).dp, y = (index * 2).dp)
-                        .size(width = 20.dp, height = 28.dp),
-                )
+                repeat((2 - cards.size).coerceAtLeast(0)) {
+                    TableCardPlaceholder(
+                        width = TABLE_CARD_WIDTH,
+                        height = TABLE_CARD_HEIGHT,
+                    )
+                }
             }
         }
     }
@@ -532,74 +455,12 @@ private fun BaccaratBetBox(
             )
             Spacer(Modifier.height(3.dp))
             if (selected) {
-                BetChipStack(stake)
+                CasinoChipStack(stake)
             } else {
-                Spacer(Modifier.height(30.dp))
+                Spacer(Modifier.height(32.dp))
             }
         }
     }
-}
-
-/** 叠放的金色筹码，最上面一枚写着当前下注额。 */
-@Composable
-private fun BetChipStack(amount: Int) {
-    Box(
-        modifier = Modifier.size(width = 44.dp, height = 32.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val radius = size.minDimension / 2 - 4.dp.toPx()
-            val cx = size.width / 2
-            val cy = size.height / 2
-            // 底部两枚露出弧边，形成筹码叠放的效果。
-            drawCircle(
-                color = Color(0xFF7E5F16),
-                radius = radius,
-                center = Offset(cx, cy + 4.dp.toPx()),
-            )
-            drawCircle(
-                color = Color(0xFFA98426),
-                radius = radius,
-                center = Offset(cx, cy + 2.dp.toPx()),
-            )
-            drawCircle(
-                color = CasinoColors.Gold,
-                radius = radius,
-                center = Offset(cx, cy),
-            )
-            // 筹码边缘的虚线刻度圈。
-            drawCircle(
-                color = Color(0xFF3A2B00).copy(alpha = 0.45f),
-                radius = radius * 0.72f,
-                center = Offset(cx, cy),
-                style = Stroke(
-                    width = 1.5.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(
-                        floatArrayOf(3.dp.toPx(), 3.dp.toPx()),
-                    ),
-                ),
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.55f),
-                radius = radius,
-                center = Offset(cx, cy),
-                style = Stroke(width = 1.5.dp.toPx()),
-            )
-        }
-        Text(
-            text = shortChipAmount(amount),
-            fontSize = 8.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFF3A2B00),
-            maxLines = 1,
-        )
-    }
-}
-
-private fun shortChipAmount(amount: Int): String = when {
-    amount >= 1_000_000 -> "${amount / 1_000_000}M"
-    amount >= 10_000 -> "${amount / 1_000}K"
-    else -> "$amount"
 }
 
 /** 珠盘路：按时间顺序记录最近 24 局的开牌结果。 */
