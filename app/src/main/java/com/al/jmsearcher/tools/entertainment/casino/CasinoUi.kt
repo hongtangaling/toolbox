@@ -3,6 +3,7 @@ package com.al.jmsearcher.tools.entertainment.casino
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -62,6 +63,7 @@ internal fun CasinoGameLayout(
     title: String,
     subtitle: String,
     coins: Int,
+    scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -93,7 +95,7 @@ internal fun CasinoGameLayout(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             content = content,
@@ -145,6 +147,8 @@ internal fun CasinoBetSelector(
     coins: Int,
     stake: Int,
     onStake: (Int) -> Unit,
+    /** 结算动画期间锁定下注，避免中途改注。 */
+    enabled: Boolean = true,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
@@ -160,14 +164,14 @@ internal fun CasinoBetSelector(
                 FilterChip(
                     selected = stake == option,
                     onClick = { onStake(option) },
-                    enabled = option <= coins,
+                    enabled = enabled && option <= coins,
                     label = { Text("$option") },
                 )
             }
             FilterChip(
                 selected = coins > 0 && stake == coins,
                 onClick = { onStake(coins) },
-                enabled = coins > 0,
+                enabled = enabled && coins > 0,
                 label = { Text("全押") },
             )
         }
