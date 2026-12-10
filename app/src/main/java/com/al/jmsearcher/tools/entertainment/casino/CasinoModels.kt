@@ -616,8 +616,8 @@ internal enum class SlotSymbol(
 ) {
     SEVEN("7", 2, 50),
     BAR("BAR", 3, 25),
-    BELL("铃", 4, 15),
-    CHERRY("樱", 5, 10),
+    BELL("🔔", 4, 15),
+    CHERRY("🍒", 5, 10),
     LEMON("柠", 6, 8),
     STAR("★", 8, 6),
 }
