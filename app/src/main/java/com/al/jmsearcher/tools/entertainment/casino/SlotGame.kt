@@ -1,8 +1,10 @@
 package com.al.jmsearcher.tools.entertainment.casino
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -51,8 +53,23 @@ private val REEL_WIDTH = 78.dp
 private val REEL_CELL_HEIGHT = 38.dp
 
 /** 三个转轮依次停下：第一轮先停，第三轮最晚。 */
-private const val BASE_SPIN_MS = 900
-private const val REEL_STAGGER_MS = 150L
+private const val REEL_STAGGER_MS = 160L
+
+/** 转轮先匀速飞转一段，再减速、缓慢爬行到停。 */
+private const val SPIN_FAST_MS = 360
+private const val SPIN_FAST_STEP_MS = 70
+private const val SPIN_BRAKE_MS = 648
+private const val SPIN_BRAKE_STEP_MS = 126
+
+/** 匀速段走完的行程比例。刹车段初速与匀速段相同，衔接处不会顿一下。 */
+private const val FAST_TRAVEL_RATIO = 0.62f
+
+/**
+ * 刹车曲线：起手斜率约 2.9 倍均速，末段只剩约 0.17 倍均速。
+ *
+ * 转轮在最后一段几乎是逐格爬行，能看清图案一格一格转过去再停住。
+ */
+private val SPIN_BRAKE_EASING = CubicBezierEasing(0f, 0f, 0.3f, 0.88f)
 
 private fun slotSymbolColor(symbol: SlotSymbol): Color = when (symbol) {
     SlotSymbol.SEVEN -> Color(0xFFFF5C5C)
@@ -141,12 +158,17 @@ internal fun SlotScreen(
             val spins = positions.mapIndexed { index, position ->
                 launch {
                     delay(index * REEL_STAGGER_MS)
+                    val target = (nextStrips[index].lastIndex - 3).toFloat()
+                    val fastMs = SPIN_FAST_MS + index * SPIN_FAST_STEP_MS
+                    val brakeMs = SPIN_BRAKE_MS + index * SPIN_BRAKE_STEP_MS
                     position.animateTo(
-                        targetValue = (nextStrips[index].lastIndex - 3).toFloat(),
-                        animationSpec = tween(
-                            durationMillis = BASE_SPIN_MS + index * REEL_STAGGER_MS.toInt(),
-                            easing = LinearOutSlowInEasing,
-                        ),
+                        targetValue = target,
+                        animationSpec = keyframes {
+                            durationMillis = fastMs + brakeMs
+                            // 先匀速飞转，再平滑减速，最后几乎一格一格爬到位。
+                            target * FAST_TRAVEL_RATIO at fastMs using LinearEasing
+                            target at (fastMs + brakeMs) using SPIN_BRAKE_EASING
+                        },
                     )
                 }
             }
