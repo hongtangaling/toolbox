@@ -25,7 +25,6 @@ import kotlin.random.Random
 internal fun PokerScreen(
     coins: Int,
     onCashDelta: (Int) -> Unit,
-    onBack: () -> Unit,
 ) {
     var stake by remember { mutableIntStateOf(initialCasinoStake(coins)) }
     var round by remember { mutableStateOf<ThreeCardRound?>(null) }
@@ -34,7 +33,6 @@ internal fun PokerScreen(
         title = "三张牌扑克",
         subtitle = "三张牌比大小，庄家 Q 高才达标",
         coins = coins,
-        onBack = onBack,
     ) {
         val current = round
         FeltPanel {

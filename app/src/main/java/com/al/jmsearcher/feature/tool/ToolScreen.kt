@@ -14,12 +14,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import com.al.jmsearcher.R
+import com.al.jmsearcher.core.tool.LocalToolBackInterceptor
+import com.al.jmsearcher.core.tool.ToolBackInterceptorState
 import com.al.jmsearcher.core.tool.ToolNavigator
 import com.al.jmsearcher.core.tool.ToolRegistry
 
@@ -35,50 +38,59 @@ fun ToolScreen(
     onOpenTool: (String) -> Unit,
 ) {
     val tool = remember(toolId) { toolId?.let(ToolRegistry::find) }
+    // 每个工具页持有自己的拦截状态：工具内部有子页面时，左上角返回先退回子页面上级。
+    val backInterceptor = remember(toolId) { ToolBackInterceptorState() }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = tool?.metadata?.name ?: stringResource(R.string.app_name),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
+    CompositionLocalProvider(LocalToolBackInterceptor provides backInterceptor) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = tool?.metadata?.name ?: stringResource(R.string.app_name),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
-                    navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
-                ),
-            )
-        },
-    ) { innerPadding ->
-        if (tool == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.tool_not_found),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                val intercept = backInterceptor.onBack
+                                if (intercept != null) intercept() else onBack()
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back),
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onBackground,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                    ),
+                )
+            },
+        ) { innerPadding ->
+            if (tool == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.tool_not_found),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                tool.Content(
+                    modifier = Modifier.padding(innerPadding),
+                    navigator = ToolNavigator(onOpenTool),
                 )
             }
-        } else {
-            tool.Content(
-                modifier = Modifier.padding(innerPadding),
-                navigator = ToolNavigator(onOpenTool),
-            )
         }
     }
 }

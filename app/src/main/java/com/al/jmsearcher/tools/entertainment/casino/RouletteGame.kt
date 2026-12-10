@@ -40,7 +40,6 @@ import kotlin.random.Random
 internal fun RouletteScreen(
     coins: Int,
     onCashDelta: (Int) -> Unit,
-    onBack: () -> Unit,
 ) {
     var stake by remember { mutableIntStateOf(initialCasinoStake(coins)) }
     var bet by remember { mutableStateOf(RouletteBet.RED) }
@@ -53,7 +52,6 @@ internal fun RouletteScreen(
         subtitle = round?.let { "上一球 ${it.number} · ${it.colorLabel}" }
             ?: "0–36 单零轮盘，红黑、单双、大小或单号",
         coins = coins,
-        onBack = onBack,
     ) {
         FeltPanel {
             PlayerSeat(

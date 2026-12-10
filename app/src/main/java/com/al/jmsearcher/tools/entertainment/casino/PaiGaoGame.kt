@@ -38,7 +38,6 @@ import kotlin.random.Random
 internal fun PaiGaoScreen(
     coins: Int,
     onCashDelta: (Int) -> Unit,
-    onBack: () -> Unit,
 ) {
     var stake by remember { mutableIntStateOf(initialCasinoStake(coins)) }
     var round by remember { mutableStateOf<PaiGaoRound?>(null) }
@@ -47,7 +46,6 @@ internal fun PaiGaoScreen(
         title = "牌九",
         subtitle = "两张牌比牌型与点数，同点庄赢",
         coins = coins,
-        onBack = onBack,
     ) {
         FeltPanel {
             val current = round

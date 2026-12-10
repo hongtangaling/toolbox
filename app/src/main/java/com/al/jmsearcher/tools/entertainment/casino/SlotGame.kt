@@ -48,7 +48,6 @@ private fun slotSymbolColor(symbol: SlotSymbol): Color = when (symbol) {
 internal fun SlotScreen(
     coins: Int,
     onCashDelta: (Int) -> Unit,
-    onBack: () -> Unit,
 ) {
     var stake by remember { mutableIntStateOf(initialCasinoStake(coins)) }
     var reels by remember {
@@ -62,7 +61,6 @@ internal fun SlotScreen(
         title = "老虎机",
         subtitle = "三个转轮，凑齐相同图案中奖",
         coins = coins,
-        onBack = onBack,
     ) {
         FeltPanel {
             Text(

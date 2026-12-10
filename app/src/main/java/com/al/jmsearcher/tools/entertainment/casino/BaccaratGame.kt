@@ -26,7 +26,6 @@ import kotlin.random.Random
 internal fun BaccaratScreen(
     coins: Int,
     onCashDelta: (Int) -> Unit,
-    onBack: () -> Unit,
 ) {
     var stake by remember { mutableIntStateOf(initialCasinoStake(coins)) }
     var bet by remember { mutableStateOf(BaccaratBet.PLAYER) }
@@ -36,7 +35,6 @@ internal fun BaccaratScreen(
         title = "百家乐",
         subtitle = "押庄、闲或和，两张牌比点数",
         coins = coins,
-        onBack = onBack,
     ) {
         FeltPanel {
             val current = round

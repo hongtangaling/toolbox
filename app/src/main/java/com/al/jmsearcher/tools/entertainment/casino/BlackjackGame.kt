@@ -224,7 +224,6 @@ internal fun doubleBlackjack(
 internal fun BlackjackScreen(
     coins: Int,
     onCashDelta: (Int) -> Unit,
-    onBack: () -> Unit,
 ) {
     var stake by remember { mutableIntStateOf(initialCasinoStake(coins)) }
     var round by remember { mutableStateOf<BlackjackRound?>(null) }
@@ -233,7 +232,6 @@ internal fun BlackjackScreen(
         title = "21 点",
         subtitle = "牌面尽量接近 21 点，但不能爆牌",
         coins = coins,
-        onBack = onBack,
     ) {
         val current = round
         FeltPanel {

@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.al.jmsearcher.core.tool.Tool
+import com.al.jmsearcher.core.tool.ToolBackInterceptor
 import com.al.jmsearcher.core.tool.ToolCategory
 import com.al.jmsearcher.core.tool.ToolMetadata
 import com.al.jmsearcher.core.tool.ToolNavigator
@@ -111,6 +112,10 @@ object CasinoTool : Tool {
             }
         }
 
+        // 游戏内按返回先回大厅；大厅再按返回才退出工具。标题栏左上角与系统返回键保持一致。
+        ToolBackInterceptor(enabled = selectedGame != null) {
+            selectedGame = null
+        }
         BackHandler(enabled = selectedGame != null) {
             selectedGame = null
         }
@@ -146,7 +151,6 @@ object CasinoTool : Tool {
                         game = game,
                         coins = available,
                         onCashDelta = ::applyCashDelta,
-                        onBack = { selectedGame = null },
                     )
                 }
             }
@@ -173,16 +177,15 @@ private fun CasinoGameHost(
     game: CasinoGame,
     coins: Int,
     onCashDelta: (Int) -> Unit,
-    onBack: () -> Unit,
 ) {
     when (game) {
-        CasinoGame.BACCARAT -> BaccaratScreen(coins, onCashDelta, onBack)
-        CasinoGame.BLACKJACK -> BlackjackScreen(coins, onCashDelta, onBack)
-        CasinoGame.ROULETTE -> RouletteScreen(coins, onCashDelta, onBack)
-        CasinoGame.SICBO -> SicBoScreen(coins, onCashDelta, onBack)
-        CasinoGame.PAI_GAO -> PaiGaoScreen(coins, onCashDelta, onBack)
-        CasinoGame.POKER -> PokerScreen(coins, onCashDelta, onBack)
-        CasinoGame.SLOT -> SlotScreen(coins, onCashDelta, onBack)
+        CasinoGame.BACCARAT -> BaccaratScreen(coins, onCashDelta)
+        CasinoGame.BLACKJACK -> BlackjackScreen(coins, onCashDelta)
+        CasinoGame.ROULETTE -> RouletteScreen(coins, onCashDelta)
+        CasinoGame.SICBO -> SicBoScreen(coins, onCashDelta)
+        CasinoGame.PAI_GAO -> PaiGaoScreen(coins, onCashDelta)
+        CasinoGame.POKER -> PokerScreen(coins, onCashDelta)
+        CasinoGame.SLOT -> SlotScreen(coins, onCashDelta)
     }
 }
 

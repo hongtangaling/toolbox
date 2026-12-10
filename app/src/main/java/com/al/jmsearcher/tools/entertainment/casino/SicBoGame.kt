@@ -37,7 +37,6 @@ import kotlin.random.Random
 internal fun SicBoScreen(
     coins: Int,
     onCashDelta: (Int) -> Unit,
-    onBack: () -> Unit,
 ) {
     var stake by remember { mutableIntStateOf(initialCasinoStake(coins)) }
     var bet by remember { mutableStateOf(SicBoBet.BIG) }
@@ -48,7 +47,6 @@ internal fun SicBoScreen(
         title = "骰宝",
         subtitle = "三颗骰子猜大小、豹子或单点",
         coins = coins,
-        onBack = onBack,
     ) {
         FeltPanel {
             PlayerSeat(
