@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Dp
@@ -59,13 +60,29 @@ internal fun SicBoScreen(
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                 ) {
                     round?.dice.orEmpty().forEach { value ->
                         DiceFace(value = value)
                     }
                 }
             }
+        }
+
+        round?.let { result ->
+            CasinoResultBanner(
+                title = when {
+                    result.net > 0 -> "本局 +${result.net} 金币"
+                    result.net < 0 -> "本局 ${result.net} 金币"
+                    else -> "本局未中"
+                },
+                detail = result.resultText,
+                tone = when {
+                    result.net > 0 -> CasinoColors.Win
+                    result.net < 0 -> CasinoColors.Lose
+                    else -> CasinoColors.Push
+                },
+            )
         }
 
         Text(
@@ -121,22 +138,6 @@ internal fun SicBoScreen(
                     "金币不足，回农场收一轮"
                 } else {
                     "掷骰子 · $stake 金币"
-                },
-            )
-        }
-
-        round?.let { result ->
-            CasinoResultBanner(
-                title = when {
-                    result.net > 0 -> "本局 +${result.net} 金币"
-                    result.net < 0 -> "本局 ${result.net} 金币"
-                    else -> "本局未中"
-                },
-                detail = result.resultText,
-                tone = when {
-                    result.net > 0 -> CasinoColors.Win
-                    result.net < 0 -> CasinoColors.Lose
-                    else -> CasinoColors.Push
                 },
             )
         }

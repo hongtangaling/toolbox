@@ -4,12 +4,14 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,14 +24,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.MonetizationOn
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +50,9 @@ internal object CasinoColors {
     val Win = Color(0xFF4ECB71)
     val Lose = Color(0xFFFF6B6B)
     val Push = Color(0xFF9AA5B1)
+    /** 闲家/庄家的座位强调色，让两侧牌面一眼可分。 */
+    val Player = Color(0xFF8AB6FF)
+    val Dealer = Color(0xFFFF8A8A)
     val CardRed = Color(0xFFD64545)
     val CardBlack = Color(0xFF1F2933)
     val CardFace = Color(0xFFF7F3E8)
@@ -62,18 +67,22 @@ internal fun CasinoGameLayout(
     onBack: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "返回娱乐场大厅",
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 标题栏固定在顶部：滚动下注区时仍能看到余额和返回入口。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = onBack,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text(
+                    text = "大厅",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -91,7 +100,17 @@ internal fun CasinoGameLayout(
             Spacer(Modifier.width(8.dp))
             CoinPill(coins)
         }
-        content()
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            content = content,
+        )
     }
 }
 
@@ -301,11 +320,21 @@ internal fun PlayingCardRow(
     cards: List<PlayingCard>,
     hideSecond: Boolean = false,
     faceDownAll: Boolean = false,
+    /** 牌数固定且较少的玩法居中摆放；21 点等可能很长的手牌保持可横向滚动。 */
+    center: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = if (center) {
+            modifier.fillMaxWidth()
+        } else {
+            modifier.horizontalScroll(rememberScrollState())
+        },
+        horizontalArrangement = if (center) {
+            Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+        } else {
+            Arrangement.spacedBy(8.dp)
+        },
     ) {
         cards.forEachIndexed { index, card ->
             PlayingCardView(
@@ -313,6 +342,31 @@ internal fun PlayingCardRow(
                 faceDown = faceDownAll || (hideSecond && index == 1),
             )
         }
+    }
+}
+
+/** 牌桌中缝，用来分隔庄闲两侧。 */
+@Composable
+internal fun CasinoVersusDivider(label: String = "VS") {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = Color.White.copy(alpha = 0.12f),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = CasinoColors.Gold.copy(alpha = 0.72f),
+            modifier = Modifier.padding(horizontal = 10.dp),
+        )
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = Color.White.copy(alpha = 0.12f),
+        )
     }
 }
 
@@ -351,12 +405,13 @@ internal fun FeltPanel(
 internal fun PlayerSeat(
     label: String,
     total: String? = null,
+    accent: Color = Color.White.copy(alpha = 0.86f),
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = Color.White.copy(alpha = 0.86f),
+            color = accent,
             fontWeight = FontWeight.SemiBold,
         )
         if (total != null) {
@@ -381,8 +436,13 @@ internal fun EmptyTableHint(text: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(120.dp)
-            .background(Color.Black.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+            .height(104.dp)
+            .background(Color.Black.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+            .border(
+                width = 1.dp,
+                color = CasinoColors.Gold.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(12.dp),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(

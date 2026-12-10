@@ -50,32 +50,54 @@ internal fun PaiGaoScreen(
         onBack = onBack,
     ) {
         FeltPanel {
-            PlayerSeat(
-                label = "闲家",
-                total = round?.playerHand?.label,
-            )
-            if (round == null) {
-                EmptyTableHint("下注后给闲家发两张牌")
+            val current = round
+            if (current == null) {
+                EmptyTableHint("下注后闲庄各发两张牌，在这里比牌型")
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    round?.playerTiles.orEmpty().forEach { tile ->
+                PlayerSeat(
+                    label = "闲家",
+                    total = current.playerHand.label,
+                    accent = CasinoColors.Player,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                ) {
+                    current.playerTiles.forEach { tile ->
+                        PaiGaoTileView(tile)
+                    }
+                }
+                CasinoVersusDivider()
+                PlayerSeat(
+                    label = "庄家",
+                    total = current.bankerHand.label,
+                    accent = CasinoColors.Dealer,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                ) {
+                    current.bankerTiles.forEach { tile ->
                         PaiGaoTileView(tile)
                     }
                 }
             }
-            PlayerSeat(
-                label = "庄家",
-                total = round?.bankerHand?.label,
+        }
+
+        round?.let { result ->
+            CasinoResultBanner(
+                title = when {
+                    result.net > 0 -> "本局 +${result.net} 金币"
+                    result.net < 0 -> "本局 ${result.net} 金币"
+                    else -> "本局未中"
+                },
+                detail = result.resultText,
+                tone = when {
+                    result.net > 0 -> CasinoColors.Win
+                    result.net < 0 -> CasinoColors.Lose
+                    else -> CasinoColors.Push
+                },
             )
-            if (round == null) {
-                EmptyTableHint("庄家两张牌在这里揭开")
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    round?.bankerTiles.orEmpty().forEach { tile ->
-                        PaiGaoTileView(tile)
-                    }
-                }
-            }
         }
 
         CasinoBetSelector(coins = coins, stake = stake, onStake = { stake = it })
@@ -96,22 +118,6 @@ internal fun PaiGaoScreen(
                     "金币不足，回农场收一轮"
                 } else {
                     "押闲 $stake 金币并发牌"
-                },
-            )
-        }
-
-        round?.let { result ->
-            CasinoResultBanner(
-                title = when {
-                    result.net > 0 -> "本局 +${result.net} 金币"
-                    result.net < 0 -> "本局 ${result.net} 金币"
-                    else -> "本局未中"
-                },
-                detail = result.resultText,
-                tone = when {
-                    result.net > 0 -> CasinoColors.Win
-                    result.net < 0 -> CasinoColors.Lose
-                    else -> CasinoColors.Push
                 },
             )
         }

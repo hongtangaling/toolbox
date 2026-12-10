@@ -237,33 +237,46 @@ internal fun BlackjackScreen(
     ) {
         val current = round
         FeltPanel {
-            PlayerSeat(
-                label = "庄家",
-                total = current?.let {
-                    if (it.status == BlackjackStatus.PLAYER) {
-                        "明牌 ${cardValueLabel(it.dealerCards.first())}"
-                    } else {
-                        "${it.dealerTotal} 点"
-                    }
-                },
-            )
             if (current == null) {
-                EmptyTableHint("发牌后在这里看庄家")
+                EmptyTableHint("下注后发两张牌，A 可以算 1 或 11")
             } else {
+                PlayerSeat(
+                    label = "庄家",
+                    total = if (current.status == BlackjackStatus.PLAYER) {
+                        "明牌 ${cardValueLabel(current.dealerCards.first())}"
+                    } else {
+                        "${current.dealerTotal} 点"
+                    },
+                    accent = CasinoColors.Dealer,
+                )
                 PlayingCardRow(
                     cards = current.dealerCards,
                     hideSecond = current.status == BlackjackStatus.PLAYER,
                 )
-            }
-            PlayerSeat(
-                label = "闲家",
-                total = current?.let { "${it.playerTotal} 点" },
-            )
-            if (current == null) {
-                EmptyTableHint("下注后发两张牌，A 可以算 1 或 11")
-            } else {
+                CasinoVersusDivider()
+                PlayerSeat(
+                    label = "闲家",
+                    total = "${current.playerTotal} 点",
+                    accent = CasinoColors.Player,
+                )
                 PlayingCardRow(current.playerCards)
             }
+        }
+
+        current?.takeIf { it.status == BlackjackStatus.SETTLED }?.let { settled ->
+            CasinoResultBanner(
+                title = when {
+                    settled.net > 0 -> "本局 +${settled.net} 金币"
+                    settled.net < 0 -> "本局 ${settled.net} 金币"
+                    else -> "本局退回本金"
+                },
+                detail = settled.resultText,
+                tone = when {
+                    settled.net > 0 -> CasinoColors.Win
+                    settled.net < 0 -> CasinoColors.Lose
+                    else -> CasinoColors.Push
+                },
+            )
         }
 
         if (current == null) {
@@ -329,20 +342,7 @@ internal fun BlackjackScreen(
             RuleNote("加倍会再扣一份底注，之后只补一张牌。")
         }
 
-        current?.takeIf { it.status == BlackjackStatus.SETTLED }?.let { settled ->
-            CasinoResultBanner(
-                title = when {
-                    settled.net > 0 -> "本局 +${settled.net} 金币"
-                    settled.net < 0 -> "本局 ${settled.net} 金币"
-                    else -> "本局退回本金"
-                },
-                detail = settled.resultText,
-                tone = when {
-                    settled.net > 0 -> CasinoColors.Win
-                    settled.net < 0 -> CasinoColors.Lose
-                    else -> CasinoColors.Push
-                },
-            )
+        if (current?.status == BlackjackStatus.SETTLED) {
             Button(
                 onClick = { round = null },
                 modifier = Modifier.fillMaxWidth(),

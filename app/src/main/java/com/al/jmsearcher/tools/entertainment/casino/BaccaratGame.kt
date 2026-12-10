@@ -39,24 +39,40 @@ internal fun BaccaratScreen(
         onBack = onBack,
     ) {
         FeltPanel {
-            PlayerSeat(
-                label = "闲",
-                total = round?.let { "${it.playerTotal} 点" },
-            )
-            if (round == null) {
-                EmptyTableHint("选择下注方向，发牌后在这里看闲家")
+            val current = round
+            if (current == null) {
+                EmptyTableHint("选好投注方向和金额，开牌后在这里看庄闲牌面")
             } else {
-                PlayingCardRow(round?.playerCards.orEmpty())
+                PlayerSeat(
+                    label = "闲 · PLAYER",
+                    total = "${current.playerTotal} 点",
+                    accent = CasinoColors.Player,
+                )
+                PlayingCardRow(current.playerCards, center = true)
+                CasinoVersusDivider()
+                PlayerSeat(
+                    label = "庄 · BANKER",
+                    total = "${current.bankerTotal} 点",
+                    accent = CasinoColors.Dealer,
+                )
+                PlayingCardRow(current.bankerCards, center = true)
             }
-            PlayerSeat(
-                label = "庄",
-                total = round?.let { "${it.bankerTotal} 点" },
+        }
+
+        round?.let { result ->
+            CasinoResultBanner(
+                title = when {
+                    result.net > 0 -> "本局 +${result.net} 金币"
+                    result.net < 0 -> "本局 ${result.net} 金币"
+                    else -> "本局退回本金"
+                },
+                detail = result.resultText,
+                tone = when {
+                    result.net > 0 -> CasinoColors.Win
+                    result.net < 0 -> CasinoColors.Lose
+                    else -> CasinoColors.Push
+                },
             )
-            if (round == null) {
-                EmptyTableHint("发牌后在这里看庄家")
-            } else {
-                PlayingCardRow(round?.bankerCards.orEmpty())
-            }
         }
 
         ColumnLabel("投注方向")
@@ -88,22 +104,6 @@ internal fun BaccaratScreen(
                     "金币不足，回农场收一轮"
                 } else {
                     "押 ${bet.label} $stake 金币并开牌"
-                },
-            )
-        }
-
-        round?.let { result ->
-            CasinoResultBanner(
-                title = when {
-                    result.net > 0 -> "本局 +${result.net} 金币"
-                    result.net < 0 -> "本局 ${result.net} 金币"
-                    else -> "本局退回本金"
-                },
-                detail = result.resultText,
-                tone = when {
-                    result.net > 0 -> CasinoColors.Win
-                    result.net < 0 -> CasinoColors.Lose
-                    else -> CasinoColors.Push
                 },
             )
         }

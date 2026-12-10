@@ -38,29 +38,47 @@ internal fun PokerScreen(
     ) {
         val current = round
         FeltPanel {
-            PlayerSeat(
-                label = "庄家",
-                total = current?.let {
-                    if (it.status == ThreeCardStatus.SETTLED) it.dealerHand.label else "暗牌"
-                },
-            )
             if (current == null) {
                 EmptyTableHint("先下底注，再决定弃牌或跟注")
             } else {
+                PlayerSeat(
+                    label = "庄家",
+                    total = if (current.status == ThreeCardStatus.SETTLED) {
+                        current.dealerHand.label
+                    } else {
+                        "暗牌"
+                    },
+                    accent = CasinoColors.Dealer,
+                )
                 PlayingCardRow(
                     cards = current.dealerCards,
                     faceDownAll = current.status == ThreeCardStatus.DECISION,
+                    center = true,
                 )
+                CasinoVersusDivider()
+                PlayerSeat(
+                    label = "闲家",
+                    total = current.playerHand.label,
+                    accent = CasinoColors.Player,
+                )
+                PlayingCardRow(current.playerCards, center = true)
             }
-            PlayerSeat(
-                label = "闲家",
-                total = current?.playerHand?.label,
+        }
+
+        current?.takeIf { it.status == ThreeCardStatus.SETTLED }?.let { settled ->
+            CasinoResultBanner(
+                title = when {
+                    settled.net > 0 -> "本局 +${settled.net} 金币"
+                    settled.net < 0 -> "本局 ${settled.net} 金币"
+                    else -> "本局退回本金"
+                },
+                detail = settled.resultText,
+                tone = when {
+                    settled.net > 0 -> CasinoColors.Win
+                    settled.net < 0 -> CasinoColors.Lose
+                    else -> CasinoColors.Push
+                },
             )
-            if (current == null) {
-                EmptyTableHint("发牌后在这里看自己的三张牌")
-            } else {
-                PlayingCardRow(current.playerCards)
-            }
         }
 
         when {
@@ -110,19 +128,6 @@ internal fun PokerScreen(
                 RuleNote("跟注需要再放一份与底注相同的金币；弃牌只损失底注。")
             }
             else -> {
-                CasinoResultBanner(
-                    title = when {
-                        current.net > 0 -> "本局 +${current.net} 金币"
-                        current.net < 0 -> "本局 ${current.net} 金币"
-                        else -> "本局退回本金"
-                    },
-                    detail = current.resultText,
-                    tone = when {
-                        current.net > 0 -> CasinoColors.Win
-                        current.net < 0 -> CasinoColors.Lose
-                        else -> CasinoColors.Push
-                    },
-                )
                 Button(
                     onClick = { round = null },
                     modifier = Modifier.fillMaxWidth(),
