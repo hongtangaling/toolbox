@@ -2509,6 +2509,233 @@ class StockModelsTest {
         assertEquals(news, announced.marketNews(now))
     }
 
+    @Test
+    fun `卖出记录写入持有天数与已实现盈亏`() {
+        val bought = StockState()
+            .buy(asset, 10, 20.0, 10_000, TEST_NOW - DAY_MILLIS)
+            .state
+        val sold = bought.sell(asset, 10, 25.0, TEST_NOW)
+
+        assertTrue(sold.executed)
+        val trade = sold.state.history.first()
+        assertEquals(1, trade.holdingDays)
+        val expected = ((25.0 - 20.0) * 10).roundToInt() - trade.fee - trade.tax
+        assertEquals(expected, trade.realizedPnl ?: Int.MIN_VALUE)
+    }
+
+    @Test
+    fun `追踪止损从最高价回落触发并标记为追踪单`() {
+        val bought = StockState()
+            .buy(asset, 10, 20.0, 10_000, TEST_NOW - DAY_MILLIS)
+            .state
+        val current = asset.priceAt(TEST_NOW)
+        val trailing = StockOrder(
+            id = TEST_NOW + 1,
+            assetId = asset.id,
+            isBuy = false,
+            quantity = 10,
+            limitPrice = current,
+            placedAt = TEST_NOW,
+            validUntil = TEST_NOW + HOUR,
+            trailingPercent = 5.0,
+            extremePrice = current * 1.2,
+        )
+        val settlement = bought.copy(orders = listOf(trailing)).matchOrders(TEST_NOW)
+
+        assertTrue(settlement.changed)
+        assertTrue(settlement.state.holdings.isEmpty())
+        assertTrue(settlement.state.orders.isEmpty())
+        assertTrue(settlement.fills.isEmpty())
+        val trigger = settlement.triggers.single()
+        assertTrue(trigger.isTrailing)
+        assertFalse(trigger.isBuy)
+    }
+
+    @Test
+    fun `到价提醒只在触及时移除`() {
+        val current = asset.priceAt(TEST_NOW)
+        val state = StockState()
+            .addAlert(
+                PriceAlert(
+                    id = 1L,
+                    assetId = asset.id,
+                    targetPrice = current * 0.99,
+                    above = true,
+                    placedAt = TEST_NOW,
+                ),
+            )
+            .addAlert(
+                PriceAlert(
+                    id = 2L,
+                    assetId = asset.id,
+                    targetPrice = current * 1.5,
+                    above = true,
+                    placedAt = TEST_NOW,
+                ),
+            )
+
+        val check = state.checkAlerts(TEST_NOW)
+        assertEquals(1, check.triggered.size)
+        assertEquals(1L, check.triggered.single().id)
+        assertEquals(1, check.state.alerts.size)
+        assertEquals(2L, check.state.alerts.single().id)
+        // 已经触发的提醒不会重复提示。
+        assertTrue(check.state.checkAlerts(TEST_NOW).triggered.isEmpty())
+    }
+
+    @Test
+    fun `模拟新股按交易日确定性生成`() {
+        val day = beijingDayIndex(TEST_NOW)
+        val offer = ipoOfferForDay(day)
+
+        assertEquals(offer, ipoOfferForDay(day))
+        assertTrue(offer.code.startsWith("688") || offer.code.startsWith("78"))
+        assertTrue(offer.issuePrice >= 5.0 && offer.issuePrice < 50.0)
+        assertTrue(offer.listingDay > day)
+        assertEquals(offer.lotCost, (offer.issuePrice * offer.lotSize).roundToInt())
+
+        val listingPrice = ipoListingPrice(offer.code, offer.listingDay, offer.issuePrice)
+        assertTrue(listingPrice >= offer.issuePrice * 0.85 - 0.01)
+        assertTrue(listingPrice <= offer.issuePrice * 1.84 + 0.01)
+
+        val subscription = IpoSubscription(
+            code = offer.code,
+            name = offer.name,
+            issuePrice = offer.issuePrice,
+            lotSize = offer.lotSize,
+            lots = MAX_IPO_LOTS,
+            cost = offer.lotCost * MAX_IPO_LOTS,
+            dayIndex = day,
+            listingDay = offer.listingDay,
+            listingTime = offer.listingTime,
+        )
+        val allocated = ipoAllocation(subscription)
+        assertTrue(allocated in 0..MAX_IPO_LOTS)
+    }
+
+    @Test
+    fun `新股上市开盘结算中签并退回未中签资金`() {
+        val day = beijingDayIndex(TEST_NOW)
+        val offer = ipoOfferForDay(day)
+        val subscribed = StockState().subscribeIpo(offer, 3, 100_000)
+        val subscription = subscribed.ipo
+        assertNotNull(subscription)
+        assertEquals(offer.lotCost * 3, subscription!!.cost)
+
+        assertNull(subscribed.settleIpo(offer.listingTime - 1).result)
+        val settlement = subscribed.settleIpo(offer.listingTime)
+        val result = settlement.result
+        assertNotNull(result)
+        assertNull(settlement.state.ipo)
+        assertEquals(result, settlement.state.ipoHistory.first())
+
+        val expectedRefund = offer.lotCost * (3 - result!!.allocated)
+        assertEquals(expectedRefund + result.proceeds, settlement.cashDelta)
+        assertEquals(
+            result.proceeds - (result.allocated * offer.lotSize * offer.issuePrice).roundToInt(),
+            result.netPnl,
+        )
+    }
+
+    @Test
+    fun `新增存档字段可以往返且旧存档仍可读取`() {
+        val day = beijingDayIndex(TEST_NOW)
+        val offer = ipoOfferForDay(day)
+        val trade = StockTrade(
+            timeMillis = TEST_NOW,
+            assetId = asset.id,
+            isBuy = false,
+            quantity = 10,
+            price = 25.0,
+            amount = 250,
+            fee = 1,
+            tax = 1,
+            realizedPnl = -12,
+            holdingDays = 3,
+        )
+        val trailing = StockOrder(
+            id = TEST_NOW + 1,
+            assetId = asset.id,
+            isBuy = false,
+            quantity = 10,
+            limitPrice = 30.0,
+            placedAt = TEST_NOW,
+            validUntil = TEST_NOW + HOUR,
+            trailingPercent = 6.5,
+            extremePrice = 33.0,
+            lastTrailAt = TEST_NOW,
+        )
+        val bet = IndexBetResult(
+            dayIndex = day - 1,
+            directionUp = true,
+            stake = 50,
+            changePercent = 1.25,
+            won = true,
+            flat = false,
+            payout = 100,
+        )
+        val alert = PriceAlert(
+            id = 9L,
+            assetId = asset.id,
+            targetPrice = 33.33,
+            above = false,
+            placedAt = TEST_NOW,
+        )
+        val subscription = IpoSubscription(
+            code = offer.code,
+            name = offer.name,
+            issuePrice = offer.issuePrice,
+            lotSize = offer.lotSize,
+            lots = 2,
+            cost = offer.lotCost * 2,
+            dayIndex = day,
+            listingDay = offer.listingDay,
+            listingTime = offer.listingTime,
+        )
+        val ipoResult = IpoResult(
+            code = offer.code,
+            name = offer.name,
+            issuePrice = offer.issuePrice,
+            lotSize = offer.lotSize,
+            lots = 2,
+            allocated = 1,
+            cost = offer.lotCost * 2,
+            salePrice = offer.issuePrice * 1.1,
+            proceeds = 1234,
+            dayIndex = day,
+            listingDay = offer.listingDay,
+            listingTime = offer.listingTime,
+        )
+        val state = StockState(
+            history = listOf(trade),
+            orders = listOf(trailing),
+            betHistory = listOf(bet),
+            alerts = listOf(alert),
+            ipo = subscription,
+            ipoHistory = listOf(ipoResult),
+        )
+
+        val decoded = decodeStockState(encodeStockState(state))
+        assertEquals(-12, decoded.history.single().realizedPnl)
+        assertEquals(3, decoded.history.single().holdingDays)
+        assertEquals(6.5, decoded.orders.single().trailingPercent, 0.0)
+        assertEquals(33.0, decoded.orders.single().extremePrice, 0.0)
+        assertEquals(bet, decoded.betHistory.single())
+        assertEquals(alert, decoded.alerts.single())
+        assertEquals(subscription, decoded.ipo)
+        assertEquals(ipoResult.code, decoded.ipoHistory.single().code)
+        assertEquals(ipoResult.allocated, decoded.ipoHistory.single().allocated)
+
+        // 旧存档没有新字段时按默认值读取。
+        val legacy = decodeStockState("{\"trades\":2}")
+        assertEquals(2, legacy.trades)
+        assertTrue(legacy.history.isEmpty())
+        assertTrue(legacy.betHistory.isEmpty())
+        assertTrue(legacy.alerts.isEmpty())
+        assertTrue(legacy.ipoHistory.isEmpty())
+        assertNull(legacy.ipo)
+    }
+
     private fun order(
         isBuy: Boolean,
         quantity: Int,

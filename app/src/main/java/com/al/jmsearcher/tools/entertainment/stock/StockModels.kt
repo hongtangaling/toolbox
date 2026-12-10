@@ -1916,6 +1916,10 @@ internal data class StockTrade(
     val tax: Int,
     /** 非普通买卖的补充说明，例如「融资买入」「期权到期」。 */
     val note: String = "",
+    /** 卖出时相对持仓均价的已实现盈亏；公司行为与旧存档为 null。 */
+    val realizedPnl: Int? = null,
+    /** 卖出时已经持有的自然日数；公司行为与旧存档为 null。 */
+    val holdingDays: Int? = null,
 )
 
 /**
@@ -1942,10 +1946,35 @@ internal data class StockOrder(
     val triggerAbove: Boolean = false,
     /** 条件单触发的时间；0 表示尚未触发。 */
     val triggeredAt: Long = 0L,
+    /** 追踪止损的回撤比例（百分数，例如 5.0 表示从最高价回落 5%）；0 表示未启用。 */
+    val trailingPercent: Double = 0.0,
+    /** 追踪止损记录的最高价。 */
+    val extremePrice: Double = 0.0,
+    /** 上一次更新最高价的时间，用于限频写存档。 */
+    val lastTrailAt: Long = 0L,
 ) {
     /** 是否为止损 / 止盈一类的条件单。 */
     val isConditional: Boolean get() = triggerPrice > 0.0
+
+    /** 是否为移动止损委托。 */
+    val isTrailing: Boolean get() = trailingPercent > 0.0
 }
+
+/** 一笔到价提醒；触发后自动从列表移除。 */
+internal data class PriceAlert(
+    val id: Long,
+    val assetId: String,
+    val targetPrice: Double,
+    /** true 表示涨到目标价提醒，false 表示跌到目标价提醒。 */
+    val above: Boolean,
+    val placedAt: Long,
+)
+
+/** 到价提醒的检查结果：[triggered] 为本轮命中的提醒。 */
+internal data class AlertCheck(
+    val state: StockState,
+    val triggered: List<PriceAlert> = emptyList(),
+)
 
 /** 一笔挂单成交的摘要，用于界面提示。 */
 internal data class OrderFill(
@@ -1968,6 +1997,8 @@ internal data class OrderTrigger(
     val fillPrice: Double,
     val triggerAbove: Boolean,
     val timeMillis: Long,
+    /** 由追踪止损触发，而不是普通条件单。 */
+    val isTrailing: Boolean = false,
 )
 
 /** 撮合结果：[state] 已移除成交/过期委托，[cashDelta] 是应退回或到账的金币。 */
@@ -2075,6 +2106,53 @@ private fun StockOrder.conditionTriggerTime(
         }
     }
     return null
+}
+
+/** 追踪止损的检查结果：[triggerTime] 为 null 表示还没触发，[extreme] 为止损跟踪的最高价。 */
+private data class TrailCheck(
+    val triggerTime: Long?,
+    val extreme: Double,
+)
+
+/**
+ * 从挂出到 [now] 之间追踪最高价，判断是否从高点回落超过设定比例。
+ *
+ * 与条件单一样，实时检查只看开市状态；补算时按分钟回放，跳过午休、
+ * 停牌与集合竞价，避免离开应用期间错过止损。
+ */
+private fun StockOrder.trailingCheck(
+    asset: StockAsset,
+    now: Long,
+    backfill: Boolean,
+): TrailCheck {
+    if (triggeredAt > 0L) return TrailCheck(triggeredAt, extremePrice)
+    if (!isTrailing) return TrailCheck(null, extremePrice)
+    val keep = 1.0 - trailingPercent / 100.0
+    var extreme = maxOf(extremePrice, asset.priceAt(placedAt))
+    val end = minOf(now, validUntil)
+    if (end < placedAt) return TrailCheck(null, extreme)
+    if (!backfill) {
+        if (!asset.marketState(now).isOpen) return TrailCheck(null, extreme)
+        val price = asset.priceAt(now)
+        extreme = maxOf(extreme, price)
+        val hit = extreme > 0.0 && price <= extreme * keep + 1e-9
+        return TrailCheck(if (hit) now else null, extreme)
+    }
+    var time = placedAt + MINUTE_MILLIS
+    while (time <= end) {
+        val market = asset.marketState(time)
+        if (market.isOpen) {
+            val price = asset.priceAt(time)
+            extreme = maxOf(extreme, price)
+            if (price <= extreme * keep + 1e-9) return TrailCheck(time, extreme)
+            time += MINUTE_MILLIS
+        } else if (market.isHalted) {
+            time += MINUTE_MILLIS
+        } else {
+            time = maxOf(market.nextOpen, time + MINUTE_MILLIS)
+        }
+    }
+    return TrailCheck(null, extreme)
 }
 
 /** 触发时刻的最后一笔价格是否满足条件。 */
@@ -2515,6 +2593,126 @@ internal data class BetSettlement(
     val cashDelta: Int,
 )
 
+/**
+ * 一只模拟新股。
+ *
+ * 新股按北京时间交易日确定性地生成，不联网、不对应任何真实公司；申购
+ * 需要冻结金币，上市首日按模拟开盘价自动卖出，因此不需要新增可交易品种。
+ */
+internal data class IpoOffer(
+    val code: String,
+    val name: String,
+    val dayIndex: Long,
+    val issuePrice: Double,
+    val lotSize: Int = 100,
+) {
+    /** 下一个 A 股交易日。 */
+    val listingDay: Long
+        get() {
+            var day = dayIndex
+            do {
+                day += 1
+            } while (StockMarket.CN.closedOn(day))
+            return day
+        }
+
+    /** 上市日 09:30 的开盘时刻。 */
+    val listingTime: Long
+        get() = listingDay * DAY_MILLIS - BEIJING_OFFSET_MILLIS + 9 * 3_600_000L +
+            30 * MINUTE_MILLIS
+
+    /** 每手申购金额。 */
+    val lotCost: Int
+        get() = (issuePrice * lotSize).roundToInt()
+}
+
+/** 一笔已提交的新股申购。 */
+internal data class IpoSubscription(
+    val code: String,
+    val name: String,
+    val issuePrice: Double,
+    val lotSize: Int,
+    val lots: Int,
+    val cost: Int,
+    val dayIndex: Long,
+    val listingDay: Long,
+    val listingTime: Long,
+)
+
+/** 新股上市后的申购结果。 */
+internal data class IpoResult(
+    val code: String,
+    val name: String,
+    val issuePrice: Double,
+    val lotSize: Int,
+    val lots: Int,
+    /** 实际中签的手数。 */
+    val allocated: Int,
+    /** 申购冻结的总金额。 */
+    val cost: Int,
+    val salePrice: Double,
+    val proceeds: Int,
+    val dayIndex: Long,
+    val listingDay: Long,
+    val listingTime: Long,
+) {
+    /** 中签部分的净盈亏（含未中签部分的退款）。 */
+    val netPnl: Int
+        get() = proceeds - (allocated * lotSize * issuePrice).roundToInt()
+}
+
+/** 新股上市结算结果：[result] 为 null 表示还没到上市开盘时间。 */
+internal data class IpoSettlement(
+    val state: StockState,
+    val result: IpoResult? = null,
+    val cashDelta: Int = 0,
+)
+
+/** 按北京时间交易日生成当天的模拟新股。 */
+internal fun ipoOfferForDay(dayIndex: Long): IpoOffer {
+    val names = listOf(
+        "星辰智造", "云帆生物", "极光能源", "辰光材料",
+        "远海数据", "青禾智农", "安澜医疗", "启明半导体",
+    )
+    val seed = dayIndex * 1_103_515_245L + 12_345L
+    val name = names[((seed ushr 8) % names.size).toInt()]
+    val home = listOf("沪市主板", "深市主板", "科创板", "创业板")
+    val board = home[((seed ushr 16) % home.size).toInt()]
+    val priceCents = 500 + ((seed ushr 4) % 4_500L)
+    val code = String.format(
+        Locale.US,
+        "%s%04d",
+        if (board == "科创板") "688" else "78",
+        ((seed ushr 24) % 10_000L).toInt(),
+    )
+    return IpoOffer(
+        code = code,
+        name = "$name·$board",
+        dayIndex = dayIndex,
+        issuePrice = priceCents / 100.0,
+    )
+}
+
+/** 上市首日的模拟开盘价：在发行价上下 0.85–1.84 倍之间确定性生成。 */
+internal fun ipoListingPrice(code: String, listingDay: Long, issuePrice: Double): Double {
+    var seed = listingDay * 31L + code.hashCode().toLong()
+    seed = seed xor (seed ushr 33)
+    val percent = 0.85 + ((seed and 0x7FFFFFFF) % 100L) / 100.0
+    val raw = issuePrice * percent
+    return (raw * 100.0).roundToInt() / 100.0
+}
+
+/** 申购中签结果：每 5 手约中 1 手，另有 30% 机会多中 1 手。 */
+internal fun ipoAllocation(subscription: IpoSubscription): Int {
+    if (subscription.lots <= 0) return 0
+    var seed = subscription.code.hashCode().toLong() * 17L +
+        subscription.listingDay * 7919L
+    seed = seed xor (seed ushr 31)
+    val base = subscription.lots * 20 / 100
+    val bonus = if ((seed and 0x7FFFFFFF) % 100L < 30L) 1 else 0
+    return (base + bonus).coerceIn(0, subscription.lots)
+}
+
 internal data class StockState(
     val holdings: Map<String, StockHolding> = emptyMap(),
     val trades: Int = 0,
@@ -2558,6 +2756,14 @@ internal data class StockState(
     val betWins: Int = 0,
     /** 猜错的次数；平局不计入胜负。 */
     val betLosses: Int = 0,
+    /** 最近的竞猜记录，新的在前。 */
+    val betHistory: List<IndexBetResult> = emptyList(),
+    /** 到价提醒，触发后自动移除。 */
+    val alerts: List<PriceAlert> = emptyList(),
+    /** 尚未上市的新股申购；同一时间只有一笔。 */
+    val ipo: IpoSubscription? = null,
+    /** 最近的新股申购结果，新的在前。 */
+    val ipoHistory: List<IpoResult> = emptyList(),
 ) {
     fun holding(asset: StockAsset): StockHolding? = holdings[asset.id]
 
@@ -2635,6 +2841,64 @@ internal data class StockState(
         val triggers = ArrayList<OrderTrigger>()
         orders.sortedBy { it.placedAt }.forEach { order ->
             val asset = StockAsset.fromId(order.assetId) ?: return@forEach
+            if (order.isTrailing) {
+                val check = order.trailingCheck(asset, now, backfill)
+                val peak = maxOf(order.extremePrice, check.extreme)
+                val stopPrice = peak * (1.0 - order.trailingPercent / 100.0)
+                val triggerTime = check.triggerTime
+                if (triggerTime == null) {
+                    // 最高价每分钟最多写一次存档，避免每秒重写 DataStore。
+                    val shouldRecord = peak > order.extremePrice + 1e-9 &&
+                        (backfill || now - order.lastTrailAt >= MINUTE_MILLIS)
+                    val stamped = if (shouldRecord) {
+                        order.copy(extremePrice = peak, lastTrailAt = now)
+                    } else {
+                        order
+                    }
+                    if (now >= order.validUntil) {
+                        expired += stamped
+                    } else {
+                        remaining += stamped
+                    }
+                    return@forEach
+                }
+                val quote = order.conditionFill(asset, triggerTime)
+                if (quote == null) {
+                    val tagged = order.copy(
+                        triggeredAt = triggerTime,
+                        extremePrice = peak,
+                    )
+                    if (now >= order.validUntil) expired += tagged else remaining += tagged
+                    return@forEach
+                }
+                val result = state.sell(
+                    asset = asset,
+                    quantity = order.quantity,
+                    price = quote.price,
+                    timeMillis = triggerTime,
+                )
+                if (!result.executed) {
+                    val tagged = order.copy(
+                        triggeredAt = triggerTime,
+                        extremePrice = peak,
+                    )
+                    if (now >= order.validUntil) expired += tagged else remaining += tagged
+                    return@forEach
+                }
+                state = result.state
+                cashDelta += result.coinDelta
+                triggers += OrderTrigger(
+                    assetId = order.assetId,
+                    isBuy = false,
+                    quantity = result.quantity,
+                    triggerPrice = stopPrice,
+                    fillPrice = quote.price,
+                    triggerAbove = false,
+                    timeMillis = triggerTime,
+                    isTrailing = true,
+                )
+                return@forEach
+            }
             if (order.isConditional) {
                 val triggerTime = order.conditionTriggerTime(asset, now, backfill)
                 if (triggerTime == null) {
@@ -4017,6 +4281,7 @@ internal data class StockState(
             state = copy(
                 activeBet = null,
                 lastBetResult = result,
+                betHistory = (listOf(result) + betHistory).take(MAX_BET_HISTORY),
                 betWins = betWins + if (won) 1 else 0,
                 betLosses = betLosses + if (!won && !flat) 1 else 0,
             ),
@@ -4030,6 +4295,117 @@ internal data class StockState(
         val settled = betWins + betLosses
         if (settled <= 0) return null
         return betWins.toDouble() / settled
+    }
+
+    /** 添加一笔到价提醒；达到上限或重复 id 时原样返回。 */
+    fun addAlert(alert: PriceAlert): StockState {
+        if (alerts.size >= MAX_PRICE_ALERTS) return this
+        if (alert.targetPrice <= 0.0) return this
+        if (alerts.any { it.id == alert.id }) return this
+        return copy(alerts = alerts + alert)
+    }
+
+    /** 主动删除一笔到价提醒。 */
+    fun removeAlert(id: Long): StockState = copy(alerts = alerts.filterNot { it.id == id })
+
+    /**
+     * 检查到价提醒；已经触发的提醒会从列表移除。
+     *
+     * 只判断当前时刻的价格，不做历史补算：提醒的意义是「现在到了」，
+     * 离开应用期间错过的提醒不应在回来时突然全部弹出。
+     */
+    fun checkAlerts(now: Long): AlertCheck {
+        if (alerts.isEmpty()) return AlertCheck(this)
+        val hit = ArrayList<PriceAlert>()
+        val keep = ArrayList<PriceAlert>(alerts.size)
+        alerts.forEach { alert ->
+            val asset = StockAsset.fromId(alert.assetId) ?: return@forEach
+            val price = asset.priceAt(now)
+            val reached = if (alert.above) {
+                price >= alert.targetPrice - 1e-9
+            } else {
+                price <= alert.targetPrice + 1e-9
+            }
+            if (reached) hit += alert else keep += alert
+        }
+        return if (hit.isEmpty()) AlertCheck(this) else AlertCheck(copy(alerts = keep), hit)
+    }
+
+    /**
+     * 申购当天的新股；金币由调用方按 [IpoSubscription.cost] 扣除。
+     *
+     * 同一时间只允许一笔申购，手数限定在 1–[MAX_IPO_LOTS] 手；金币不足或
+     * 已有待上市申购时原样返回。
+     */
+    fun subscribeIpo(offer: IpoOffer, lots: Int, coins: Int): StockState {
+        if (ipo != null) return this
+        if (offer.issuePrice <= 0.0) return this
+        val count = lots.coerceIn(0, MAX_IPO_LOTS)
+        if (count <= 0) return this
+        val cost = offer.lotCost * count
+        if (cost <= 0 || cost > coins) return this
+        return copy(
+            ipo = IpoSubscription(
+                code = offer.code,
+                name = offer.name,
+                issuePrice = offer.issuePrice,
+                lotSize = offer.lotSize,
+                lots = count,
+                cost = cost,
+                dayIndex = offer.dayIndex,
+                listingDay = offer.listingDay,
+                listingTime = offer.listingTime,
+            ),
+        )
+    }
+
+    /**
+     * 上市开盘后结算新股申购。
+     *
+     * 中签部分按首日模拟开盘价自动卖出（扣佣金与印花税），未中签部分
+     * 原路退回冻结金币；结果写入 [ipoHistory] 供界面展示。
+     */
+    fun settleIpo(now: Long): IpoSettlement {
+        val subscription = ipo ?: return IpoSettlement(this)
+        if (now < subscription.listingTime) return IpoSettlement(this)
+        val allocated = ipoAllocation(subscription)
+        val price = ipoListingPrice(
+            subscription.code,
+            subscription.listingDay,
+            subscription.issuePrice,
+        )
+        val gross = (price * subscription.lotSize * allocated).roundToInt().coerceAtLeast(0)
+        val fee = if (gross > 0) {
+            maxOf(MIN_TRADE_FEE, (gross * TRADE_FEE_RATE).roundToInt())
+        } else {
+            0
+        }
+        val tax = if (gross > 0) (gross * STAMP_DUTY_RATE).roundToInt() else 0
+        val proceeds = (gross - fee - tax).coerceAtLeast(0)
+        val lotCost = (subscription.issuePrice * subscription.lotSize).roundToInt()
+        val refund = lotCost * (subscription.lots - allocated)
+        val result = IpoResult(
+            code = subscription.code,
+            name = subscription.name,
+            issuePrice = subscription.issuePrice,
+            lotSize = subscription.lotSize,
+            lots = subscription.lots,
+            allocated = allocated,
+            cost = subscription.cost,
+            salePrice = price,
+            proceeds = proceeds,
+            dayIndex = subscription.dayIndex,
+            listingDay = subscription.listingDay,
+            listingTime = subscription.listingTime,
+        )
+        return IpoSettlement(
+            state = copy(
+                ipo = null,
+                ipoHistory = (listOf(result) + ipoHistory).take(MAX_IPO_HISTORY),
+            ),
+            result = result,
+            cashDelta = refund + proceeds,
+        )
     }
 
     /** 权益曲线的最大回撤（0.0–1.0）。 */
@@ -4229,6 +4605,7 @@ internal data class StockState(
         }
         val marginReleased = (holding.avgPrice * asset.contractSize * asset.marginRatio * count)
             .roundToInt()
+        val openedDay = holding.openedDay.takeIf { it > Long.MIN_VALUE } ?: day
         val record = StockTrade(
             timeMillis = timeMillis,
             assetId = asset.id,
@@ -4239,6 +4616,8 @@ internal data class StockState(
             fee = commission,
             tax = tax,
             note = note,
+            realizedPnl = tradePnl,
+            holdingDays = (day - openedDay).coerceAtLeast(0L).toInt(),
         )
         // 卖出款优先归还融资负债，剩余部分才回到可用资金。
         val repay = minOf(proceeds, marginDebt)
@@ -4412,6 +4791,18 @@ internal const val MAX_EQUITY_POINTS = 120
 
 /** 自选股数量上限。 */
 internal const val MAX_WATCHLIST = 50
+
+/** 同时存在的到价提醒上限。 */
+internal const val MAX_PRICE_ALERTS = 20
+
+/** 最多保留的竞猜历史条数。 */
+internal const val MAX_BET_HISTORY = 20
+
+/** 最多保留的新股申购结果条数。 */
+internal const val MAX_IPO_HISTORY = 10
+
+/** 单笔新股申购最多可申购的手数。 */
+internal const val MAX_IPO_LOTS = 5
 
 /** 可转债强赎线：转股价值不低于该水平。 */
 internal const val CB_REDEEM_LEVEL = 130.0

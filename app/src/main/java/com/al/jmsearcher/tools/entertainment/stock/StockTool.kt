@@ -9,6 +9,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -90,6 +92,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -187,10 +190,17 @@ object StockTool : Tool {
         var showRepay by remember { mutableStateOf(false) }
         var showWatchOnly by remember { mutableStateOf(false) }
         var marketSort by remember { mutableStateOf(MarketSort.DEFAULT) }
+        var marketFilter by remember { mutableStateOf(MarketFilter.ALL) }
         var marketQuery by rememberSaveable { mutableStateOf("") }
         var showReport by remember { mutableStateOf(false) }
         var showReset by remember { mutableStateOf(false) }
         var showTradeHistory by remember { mutableStateOf(false) }
+        var showAchievements by remember { mutableStateOf(false) }
+        var showBetHistory by remember { mutableStateOf(false) }
+        var showIpoHistory by remember { mutableStateOf(false) }
+        var modifyingOrder by remember { mutableStateOf<StockOrder?>(null) }
+        var alertTarget by remember { mutableStateOf<StockAsset?>(null) }
+        var trailingTarget by remember { mutableStateOf<StockAsset?>(null) }
         var convertTarget by remember { mutableStateOf<StockAsset?>(null) }
         var putTarget by remember { mutableStateOf<StockAsset?>(null) }
         var stockTabName by rememberSaveable { mutableStateOf(StockTab.MARKET.name) }
@@ -263,17 +273,24 @@ object StockTool : Tool {
                     }
             }
             val triggerParts = ArrayList<String>()
+            val trailingParts = ArrayList<String>()
             settlement.triggers.forEach { trigger ->
                 val asset = StockAsset.fromId(trigger.assetId) ?: return@forEach
                 val arrow = if (trigger.triggerAbove) "涨到" else "跌到"
-                triggerParts += "${asset.displayName} $arrow " +
+                val summary = "${asset.displayName} $arrow " +
                     "${asset.priceText(trigger.triggerPrice)}，市价" +
                     (if (trigger.isBuy) "买入" else "卖出") +
                     " ${trigger.quantity}${asset.unit}@" +
                     asset.priceText(trigger.fillPrice)
+                if (trigger.isTrailing) trailingParts += summary else triggerParts += summary
             }
             val text = buildString {
+                if (trailingParts.isNotEmpty()) {
+                    append("追踪止损触发：")
+                    append(trailingParts.joinToString("；"))
+                }
                 if (triggerParts.isNotEmpty()) {
+                    if (isNotEmpty()) append("；")
                     append("条件单触发：")
                     append(triggerParts.joinToString("；"))
                 }
@@ -866,7 +883,269 @@ object StockTool : Tool {
             )
         }
 
-        /** 自选股只改展示，不占用资金，因此直接写存档即可。 */
+        /**
+         * 挂一笔追踪止损：记录从挂单起的最高价，回落到设定比例时市价卖出。
+         *
+         * 只支持卖出已有持仓；卖出委托不冻结金币，只占用可卖数量。
+         */
+        fun placeTrailingStop(asset: StockAsset, percent: Double, quantity: Int): Boolean {
+            val state = stockState
+            if (state == null) {
+                showToast("账户还没加载好，请稍后再试", ToastKind.WARNING)
+                return false
+            }
+            if (asset.isOption || asset.isRepo) {
+                showToast("该品种暂不支持追踪止损", ToastKind.WARNING)
+                return false
+            }
+            if (percent <= 0.0 || percent > 30.0) {
+                showToast("回撤比例需在 0–30% 之间", ToastKind.WARNING)
+                return false
+            }
+            if (state.orders.size >= MAX_PENDING_ORDERS) {
+                showToast("最多同时挂 $MAX_PENDING_ORDERS 笔委托，请先撤单", ToastKind.WARNING)
+                return false
+            }
+            val time = System.currentTimeMillis()
+            val holding = state.holding(asset)
+            val day = beijingDayIndex(time)
+            val sellable = ((holding?.sellable(asset, day) ?: 0) -
+                state.frozenSellQuantity(asset.id)).coerceAtLeast(0)
+            if (quantity <= 0 || sellable <= 0) {
+                showToast("没有可委托卖出的持仓", ToastKind.WARNING)
+                return false
+            }
+            if (quantity > sellable) {
+                showToast("最多可委托卖出 $sellable${asset.unit}", ToastKind.WARNING)
+                return false
+            }
+            var orderId = time
+            while (state.orders.any { it.id == orderId }) orderId++
+            val order = StockOrder(
+                id = orderId,
+                assetId = asset.id,
+                isBuy = false,
+                quantity = quantity,
+                limitPrice = asset.priceAt(time),
+                placedAt = time,
+                validUntil = asset.exchange.orderValidUntil(time),
+                trailingPercent = percent,
+                extremePrice = asset.priceAt(time),
+            )
+            stockState = state.copy(orders = state.orders + order)
+            persistStock()
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            showToast(
+                "已挂追踪止损：从最高价回落 ${formatPercent(percent)} 时市价卖出，" +
+                    "收盘未触发自动撤单",
+                ToastKind.SUCCESS,
+            )
+            return true
+        }
+
+        /** 修改限价委托的价格，并按新价格重新冻结或退回差额。 */
+        fun modifyOrderPrice(order: StockOrder, newPrice: Double): Boolean {
+            val state = stockState
+            val available = coins
+            if (state == null || available == null) {
+                showToast("账户还没加载好，请稍后再试", ToastKind.WARNING)
+                return false
+            }
+            val asset = StockAsset.fromId(order.assetId) ?: return false
+            val current = state.orders.firstOrNull { it.id == order.id } ?: return false
+            if (current.isConditional || current.isTrailing) {
+                showToast("条件单与追踪止损不支持改价，请撤单重挂", ToastKind.WARNING)
+                return false
+            }
+            val time = System.currentTimeMillis()
+            val prevClose = asset.previousClosePrice(time)
+            val lower = if (asset.dailyLimit > 0.0) {
+                prevClose * (1.0 - asset.dailyLimit)
+            } else {
+                0.0
+            }
+            val upper = if (asset.dailyLimit > 0.0) {
+                prevClose * (1.0 + asset.dailyLimit)
+            } else {
+                Double.MAX_VALUE
+            }
+            if (newPrice <= 0.0 || newPrice < lower - 1e-9 || newPrice > upper + 1e-9) {
+                showToast(
+                    if (asset.dailyLimit > 0.0) {
+                        "委托价需在涨跌停区间 " +
+                            "${asset.priceText(lower)}–${asset.priceText(upper)} 内"
+                    } else {
+                        "委托价必须大于 0"
+                    },
+                    ToastKind.WARNING,
+                )
+                return false
+            }
+            val newFrozen = if (current.isBuy) {
+                asset.buyCost(current.quantity, newPrice)
+            } else {
+                0
+            }
+            val delta = newFrozen - current.frozenCoins
+            if (delta > available) {
+                showToast("改价需要补冻结 $delta 金币，可用资金不足", ToastKind.WARNING)
+                return false
+            }
+            stockState = state.copy(
+                orders = state.orders.map { item ->
+                    if (item.id == current.id) {
+                        item.copy(limitPrice = newPrice, frozenCoins = newFrozen)
+                    } else {
+                        item
+                    }
+                },
+            )
+            persistStock()
+            if (delta != 0) applyCashDelta(-delta)
+            showToast(
+                when {
+                    delta > 0 -> "已改价，补冻结 $delta 金币"
+                    delta < 0 -> "已改价，退回 ${-delta} 金币"
+                    else -> "已改价"
+                },
+                ToastKind.SUCCESS,
+            )
+            return true
+        }
+
+        /** 添加一笔到价提醒；同一品种同方向的目标价已存在时直接复用。 */
+        fun placeAlert(asset: StockAsset, target: Double, above: Boolean): Boolean {
+            val state = stockState
+            if (state == null) {
+                showToast("账户还没加载好，请稍后再试", ToastKind.WARNING)
+                return false
+            }
+            if (state.alerts.size >= MAX_PRICE_ALERTS) {
+                showToast("最多同时设置 $MAX_PRICE_ALERTS 条提醒，请先删除不用的", ToastKind.WARNING)
+                return false
+            }
+            val time = System.currentTimeMillis()
+            val current = asset.priceAt(time)
+            if (target <= 0.0) {
+                showToast("提醒价必须大于 0", ToastKind.WARNING)
+                return false
+            }
+            if (above && target <= current) {
+                showToast("现价 ${asset.priceText(current)} 已经在目标价上方", ToastKind.WARNING)
+                return false
+            }
+            if (!above && target >= current) {
+                showToast("现价 ${asset.priceText(current)} 已经在目标价下方", ToastKind.WARNING)
+                return false
+            }
+            var alertId = time
+            while (state.alerts.any { it.id == alertId }) alertId++
+            val next = state.addAlert(
+                PriceAlert(
+                    id = alertId,
+                    assetId = asset.id,
+                    targetPrice = target,
+                    above = above,
+                    placedAt = time,
+                ),
+            )
+            if (next === state) {
+                showToast("这条提醒已经存在", ToastKind.WARNING)
+                return false
+            }
+            stockState = next
+            persistStock()
+            showToast(
+                "已设置提醒：${asset.displayName} " +
+                    (if (above) "涨到" else "跌到") +
+                    " ${asset.priceText(target)}",
+                ToastKind.SUCCESS,
+            )
+            return true
+        }
+
+        fun removeAlert(alert: PriceAlert) {
+            val state = stockState ?: return
+            stockState = state.removeAlert(alert.id)
+            persistStock()
+            showToast("已删除这条到价提醒", ToastKind.SUCCESS)
+        }
+
+        /** 申购当天的新股，按手数冻结金币。 */
+        fun subscribeIpo(offer: IpoOffer, lots: Int) {
+            val state = stockState
+            val available = coins
+            if (state == null || available == null) {
+                showToast("账户还没加载好，请稍后再试", ToastKind.WARNING)
+                return
+            }
+            if (state.ipo != null) {
+                showToast("已有一笔新股申购等待上市", ToastKind.WARNING)
+                return
+            }
+            val cost = offer.lotCost * lots
+            if (lots <= 0 || cost <= 0 || cost > available) {
+                showToast("可用资金不足，申购 $lots 手需要 $cost 金币", ToastKind.WARNING)
+                return
+            }
+            val next = state.subscribeIpo(offer, lots, available)
+            if (next === state) {
+                showToast("这笔申购没能提交，请稍后再试", ToastKind.WARNING)
+                return
+            }
+            stockState = next
+            persistStock()
+            applyCashDelta(-cost)
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            showToast(
+                "已申购 ${offer.name} $lots 手，冻结 $cost 金币，" +
+                    "${formatBeijingDate(offer.listingDay)} 上市开盘自动结算",
+                ToastKind.SUCCESS,
+            )
+        }
+
+/** 每秒检查到价提醒与新股上市，命中时写存档并提示。 */
+        fun checkAlertsAndIpo(time: Long) {
+            val state = stockState ?: return
+            val alertCheck = state.checkAlerts(time)
+            if (alertCheck.triggered.isNotEmpty()) {
+                stockState = alertCheck.state
+                persistStock()
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                val parts = alertCheck.triggered.mapNotNull { alert ->
+                    val asset = StockAsset.fromId(alert.assetId) ?: return@mapNotNull null
+                    "${asset.displayName} ${if (alert.above) "涨到" else "跌到"} " +
+                        "${asset.priceText(alert.targetPrice)}，现价 " +
+                        asset.priceText(asset.priceAt(time))
+                }
+                showToast("到价提醒：" + parts.joinToString("；"), ToastKind.SUCCESS)
+            }
+            val latest = stockState ?: return
+            val ipoSettle = latest.settleIpo(time)
+            ipoSettle.result?.let { result ->
+                stockState = ipoSettle.state
+                persistStock()
+                applyCashDelta(ipoSettle.cashDelta)
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                val tone = when {
+                    result.allocated <= 0 -> ToastKind.WARNING
+                    result.netPnl >= 0 -> ToastKind.SUCCESS
+                    else -> ToastKind.WARNING
+                }
+                showToast(
+                    if (result.allocated <= 0) {
+                        "${result.name} 未中签，申购冻结的 ${result.cost} 金币已全部退回"
+                    } else {
+                        "${result.name} 中签 ${result.allocated} 手，上市首日按 " +
+                            "${formatPrice(result.salePrice)} 自动卖出，到账 " +
+                            "${result.proceeds} 金币，净赚 ${formatSignedCoins(result.netPnl)}"
+                    },
+                    tone,
+                )
+            }
+        }
+
+/** 自选股只改展示，不占用资金，因此直接写存档即可。 */
         fun toggleWatch(asset: StockAsset) {
             val state = stockState ?: return
             val watched = state.isWatched(asset)
@@ -921,6 +1200,7 @@ object StockTool : Tool {
                     val settled = settleUpkeep(state, time)
                     val settlement = settled.matchOrders(time)
                     if (settlement.changed) applySettlement(settlement)
+                    checkAlertsAndIpo(time)
                     // 每分钟刷新一次当日权益快照，用于绩效曲线与最大回撤。
                     if (time / MINUTE_MILLIS != lastEquityMinute) {
                         lastEquityMinute = time / MINUTE_MILLIS
@@ -950,6 +1230,8 @@ object StockTool : Tool {
             val settled = settleUpkeep(loaded, time)
             val settlement = settled.matchOrders(time, backfill = true)
             if (settlement.changed) applySettlement(settlement)
+            // 回放离开期间触发的止损/委托后，再结算可能已经上市的新股。
+            checkAlertsAndIpo(time)
         }
 
         LaunchedEffect(toastId) {
@@ -957,6 +1239,127 @@ object StockTool : Tool {
                 toastVisible = true
                 delay(1_600L)
                 toastVisible = false
+            }
+        }
+
+        /**
+         * 市价买入：从卖一开始逐档吃单，按加权均价成交。
+         *
+         * 详情页与持仓页共用，持仓页的「加仓」按钮直接按一手/十手调用。
+         */
+        fun requestMarketBuy(asset: StockAsset, quantity: Int) {
+            val state = stockState
+            val available = coins
+            if (state == null || available == null) {
+                showToast("账户还没加载好，请稍后再试", ToastKind.WARNING)
+                return
+            }
+            val quote = asset.marketQuote(quantity, isBuy = true, now = now)
+            val cost = if (quote.quantity > 0) {
+                asset.buyCost(quote.quantity, quote.price)
+            } else {
+                0
+            }
+            when {
+                asset.marketState(now).isAuction -> showToast(
+                    "集合竞价中，开盘后才能市价成交，可先挂限价单",
+                    ToastKind.WARNING,
+                )
+                asset.marketState(now).isClosingAuction -> showToast(
+                    "收盘集合竞价中，${formatClock(asset.marketState(now).dayEnd)} " +
+                        "才能成交，可先挂限价单",
+                    ToastKind.WARNING,
+                )
+                asset.marketState(now).isHalted -> showToast(
+                    "临时停牌中，${asset.marketState(now).detail}后才能成交，" +
+                        "可先挂限价单",
+                    ToastKind.WARNING,
+                )
+                asset.optionExpired(now) -> showToast(
+                    "本月期权已到期，下个月 1 日起可交易新合约",
+                    ToastKind.WARNING,
+                )
+                quantity <= 0 ->
+                    showToast("没有可买入的数量", ToastKind.WARNING)
+                quote.quantity <= 0 -> showToast(
+                    "卖盘暂时没有可成交的挂单，稍后再试",
+                    ToastKind.WARNING,
+                )
+                cost > available -> showToast(
+                    "可用资金不足，按盘口预计需要 $cost 金币",
+                    ToastKind.WARNING,
+                )
+                else -> pendingOrder = PendingOrder.buy(
+                    asset = asset,
+                    requestedQuantity = quantity,
+                    quote = quote,
+                    coins = available,
+                    now = now,
+                )
+            }
+        }
+
+        /** 市价卖出：数量按可卖上限截断，再按买一逐档吃单。 */
+        fun requestMarketSell(asset: StockAsset, quantity: Int) {
+            val state = stockState
+            val available = coins
+            if (state == null || available == null) {
+                showToast("账户还没加载好，请稍后再试", ToastKind.WARNING)
+                return
+            }
+            val holding = state.holding(asset)
+            val day = beijingDayIndex(now)
+            val sellable = ((holding?.sellable(asset, day) ?: 0) -
+                state.frozenSellQuantity(asset.id)).coerceAtLeast(0)
+            val requested = quantity.coerceAtMost(sellable)
+            val quote = asset.marketQuote(
+                quantity = requested,
+                isBuy = false,
+                now = now,
+            )
+            when {
+                asset.marketState(now).isAuction -> showToast(
+                    "集合竞价中，开盘后才能市价卖出，可先挂限价单",
+                    ToastKind.WARNING,
+                )
+                asset.marketState(now).isClosingAuction -> showToast(
+                    "收盘集合竞价中，${formatClock(asset.marketState(now).dayEnd)} " +
+                        "才能成交，可先挂限价单",
+                    ToastKind.WARNING,
+                )
+                asset.marketState(now).isHalted -> showToast(
+                    "临时停牌中，${asset.marketState(now).detail}后才能成交，" +
+                        "可先挂限价单",
+                    ToastKind.WARNING,
+                )
+                asset.optionExpired(now) -> showToast(
+                    "本月期权已到期，持仓会按内在价值自动结算",
+                    ToastKind.WARNING,
+                )
+                holding == null || sellable <= 0 -> showToast(
+                    if (holding != null && asset.tPlusOne) {
+                        "今日买入的持仓明天才能卖出（T+1）"
+                    } else if (holding != null) {
+                        "可卖数量都已被卖单冻结，请先撤单"
+                    } else {
+                        "没有可卖出的持仓"
+                    },
+                    ToastKind.WARNING,
+                )
+                quantity <= 0 ->
+                    showToast("没有可卖出的数量", ToastKind.WARNING)
+                quote.quantity <= 0 -> showToast(
+                    "买盘暂时没有可成交的挂单，稍后再试",
+                    ToastKind.WARNING,
+                )
+                else -> pendingOrder = PendingOrder.sell(
+                    asset = asset,
+                    holding = holding,
+                    requestedQuantity = requested,
+                    quote = quote,
+                    coins = available,
+                    now = now,
+                )
             }
         }
 
@@ -989,6 +1392,8 @@ object StockTool : Tool {
                     onOpenFarm = { navigator.openTool("farm") },
                     watchOnly = showWatchOnly,
                     sort = marketSort,
+                    filter = marketFilter,
+                    onSelectFilter = { marketFilter = it },
                     query = marketQuery,
                     onQueryChange = { marketQuery = it },
                     onToggleWatchOnly = { showWatchOnly = !showWatchOnly },
@@ -997,109 +1402,10 @@ object StockTool : Tool {
                     onShowReport = { showReport = true },
                     onRequestReset = { showReset = true },
                     onPlaceBet = { up, stake -> placeIndexBet(up, stake) },
-                    onRequestBuy = { quantity ->
-                        // 市价买入从卖一开始逐档吃单，按加权均价成交。
-                        val quote = selectedAsset.marketQuote(quantity, isBuy = true, now = now)
-                        val cost = if (quote.quantity > 0) {
-                            selectedAsset.buyCost(quote.quantity, quote.price)
-                        } else {
-                            0
-                        }
-                        when {
-                            selectedAsset.marketState(now).isAuction -> showToast(
-                                "集合竞价中，开盘后才能市价成交，可先挂限价单",
-                                ToastKind.WARNING,
-                            )
-                            selectedAsset.marketState(now).isClosingAuction -> showToast(
-                                "收盘集合竞价中，${formatClock(selectedAsset.marketState(now).dayEnd)} " +
-                                    "才能成交，可先挂限价单",
-                                ToastKind.WARNING,
-                            )
-                            selectedAsset.marketState(now).isHalted -> showToast(
-                                "临时停牌中，${selectedAsset.marketState(now).detail}后才能成交，" +
-                                    "可先挂限价单",
-                                ToastKind.WARNING,
-                            )
-                            selectedAsset.optionExpired(now) -> showToast(
-                                "本月期权已到期，下个月 1 日起可交易新合约",
-                                ToastKind.WARNING,
-                            )
-                            quantity <= 0 ->
-                                showToast("没有可买入的数量", ToastKind.WARNING)
-                            quote.quantity <= 0 -> showToast(
-                                "卖盘暂时没有可成交的挂单，稍后再试",
-                                ToastKind.WARNING,
-                            )
-                            cost > currentCoins -> showToast(
-                                "可用资金不足，按盘口预计需要 $cost 金币",
-                                ToastKind.WARNING,
-                            )
-                            else -> pendingOrder = PendingOrder.buy(
-                                asset = selectedAsset,
-                                requestedQuantity = quantity,
-                                quote = quote,
-                                coins = currentCoins,
-                                now = now,
-                            )
-                        }
-                    },
-                    onRequestSell = { quantity ->
-                        val holding = currentState.holding(selectedAsset)
-                        val day = beijingDayIndex(now)
-                        val sellable = ((holding?.sellable(selectedAsset, day) ?: 0) -
-                            currentState.frozenSellQuantity(selectedAsset.id)).coerceAtLeast(0)
-                        val requested = quantity.coerceAtMost(sellable)
-                        // 市价卖出从买一开始逐档吃单。
-                        val quote = selectedAsset.marketQuote(
-                            quantity = requested,
-                            isBuy = false,
-                            now = now,
-                        )
-                        when {
-                            selectedAsset.marketState(now).isAuction -> showToast(
-                                "集合竞价中，开盘后才能市价卖出，可先挂限价单",
-                                ToastKind.WARNING,
-                            )
-                            selectedAsset.marketState(now).isClosingAuction -> showToast(
-                                "收盘集合竞价中，${formatClock(selectedAsset.marketState(now).dayEnd)} " +
-                                    "才能成交，可先挂限价单",
-                                ToastKind.WARNING,
-                            )
-                            selectedAsset.marketState(now).isHalted -> showToast(
-                                "临时停牌中，${selectedAsset.marketState(now).detail}后才能成交，" +
-                                    "可先挂限价单",
-                                ToastKind.WARNING,
-                            )
-                            selectedAsset.optionExpired(now) -> showToast(
-                                "本月期权已到期，持仓会按内在价值自动结算",
-                                ToastKind.WARNING,
-                            )
-                            holding == null || sellable <= 0 -> showToast(
-                                if (holding != null && selectedAsset.tPlusOne) {
-                                    "今日买入的持仓明天才能卖出（T+1）"
-                                } else if (holding != null) {
-                                    "可卖数量都已被卖单冻结，请先撤单"
-                                } else {
-                                    "没有可卖出的持仓"
-                                },
-                                ToastKind.WARNING,
-                            )
-                            quantity <= 0 ->
-                                showToast("没有可卖出的数量", ToastKind.WARNING)
-                            quote.quantity <= 0 -> showToast(
-                                "买盘暂时没有可成交的挂单，稍后再试",
-                                ToastKind.WARNING,
-                            )
-                            else -> pendingOrder = PendingOrder.sell(
-                                asset = selectedAsset,
-                                holding = holding,
-                                requestedQuantity = requested,
-                                quote = quote,
-                                coins = currentCoins,
-                                now = now,
-                            )
-                        }
-                    },
+                    onRequestBuy = { quantity -> requestMarketBuy(selectedAsset, quantity) },
+                    onRequestSell = { quantity -> requestMarketSell(selectedAsset, quantity) },
+                    onQuickBuy = { asset, quantity -> requestMarketBuy(asset, quantity) },
+                    onQuickSell = { asset, quantity -> requestMarketSell(asset, quantity) },
                     onRequestLimitBuy = { price ->
                         limitTarget = LimitOrderTarget(
                             selectedAsset,
@@ -1129,6 +1435,14 @@ object StockTool : Tool {
                     onCancelOrder = { cancelOrder(it) },
                     onCancelAllOrders = { cancelAllOrders() },
                     onShowTradeHistory = { showTradeHistory = true },
+                    onShowAchievements = { showAchievements = true },
+                    onShowBetHistory = { showBetHistory = true },
+                    onShowIpoHistory = { showIpoHistory = true },
+                    onRequestAlert = { alertTarget = it },
+                    onRequestTrailingStop = { trailingTarget = it },
+                    onModifyOrder = { modifyingOrder = it },
+                    onRemoveAlert = { removeAlert(it) },
+                    onSubscribeIpo = { offer, lots -> subscribeIpo(offer, lots) },
                     onRequestMarginBuy = {
                         val price = selectedAsset.orderBook(now)?.bestAsk
                             ?.takeIf { it > 0.0 } ?: selectedAsset.priceAt(now)
@@ -1477,6 +1791,87 @@ object StockTool : Tool {
             }
         }
 
+        if (showAchievements) {
+            val state = stockState
+            val available = coins
+            if (state != null && available != null) {
+                AchievementsDialog(
+                    state = state,
+                    coins = available,
+                    now = now,
+                    onDismiss = { showAchievements = false },
+                )
+            }
+        }
+
+        if (showBetHistory) {
+            stockState?.let { state ->
+                BetHistoryDialog(
+                    history = state.betHistory,
+                    now = now,
+                    onDismiss = { showBetHistory = false },
+                )
+            }
+        }
+
+        if (showIpoHistory) {
+            stockState?.let { state ->
+                IpoHistoryDialog(
+                    history = state.ipoHistory,
+                    onDismiss = { showIpoHistory = false },
+                )
+            }
+        }
+
+        alertTarget?.let { asset ->
+            PriceAlertDialog(
+                asset = asset,
+                now = now,
+                onDismiss = { alertTarget = null },
+                onConfirm = { target, above ->
+                    if (placeAlert(asset, target, above)) alertTarget = null
+                },
+            )
+        }
+
+        trailingTarget?.let { asset ->
+            val state = stockState
+            if (state != null) {
+                val day = beijingDayIndex(now)
+                val sellable = ((state.holding(asset)?.sellable(asset, day) ?: 0) -
+                    state.frozenSellQuantity(asset.id)).coerceAtLeast(0)
+                TrailingStopDialog(
+                    asset = asset,
+                    now = now,
+                    sellable = sellable,
+                    onDismiss = { trailingTarget = null },
+                    onConfirm = { percent, quantity ->
+                        if (placeTrailingStop(asset, percent, quantity)) {
+                            trailingTarget = null
+                        }
+                    },
+                )
+            }
+        }
+
+        modifyingOrder?.let { order ->
+            val asset = StockAsset.fromId(order.assetId)
+            val state = stockState
+            val available = coins
+            if (asset != null && state != null && available != null) {
+                ModifyOrderDialog(
+                    order = order,
+                    asset = asset,
+                    now = now,
+                    coins = available,
+                    onDismiss = { modifyingOrder = null },
+                    onConfirm = { price ->
+                        if (modifyOrderPrice(order, price)) modifyingOrder = null
+                    },
+                )
+            }
+        }
+
         if (showReset) {
             val state = stockState
             val available = coins
@@ -1776,6 +2171,8 @@ private fun StockContent(
     onSelectTab: (StockTab) -> Unit,
     watchOnly: Boolean,
     sort: MarketSort,
+    filter: MarketFilter,
+    onSelectFilter: (MarketFilter) -> Unit,
     query: String,
     onQueryChange: (String) -> Unit,
     onSelectAsset: (StockAsset) -> Unit,
@@ -1791,6 +2188,8 @@ private fun StockContent(
     onPlaceBet: (Boolean, Int) -> Unit,
     onRequestBuy: (Int) -> Unit,
     onRequestSell: (Int) -> Unit,
+    onQuickBuy: (StockAsset, Int) -> Unit,
+    onQuickSell: (StockAsset, Int) -> Unit,
     onRequestLimitBuy: (Double?) -> Unit,
     onRequestLimitSell: (Double?) -> Unit,
     onRequestConditionBuy: () -> Unit,
@@ -1798,6 +2197,14 @@ private fun StockContent(
     onCancelOrder: (StockOrder) -> Unit,
     onCancelAllOrders: () -> Unit,
     onShowTradeHistory: () -> Unit,
+    onShowAchievements: () -> Unit,
+    onShowBetHistory: () -> Unit,
+    onShowIpoHistory: () -> Unit,
+    onRequestAlert: (StockAsset) -> Unit,
+    onRequestTrailingStop: (StockAsset) -> Unit,
+    onModifyOrder: (StockOrder) -> Unit,
+    onRemoveAlert: (PriceAlert) -> Unit,
+    onSubscribeIpo: (IpoOffer, Int) -> Unit,
     onRequestMarginBuy: () -> Unit,
     onRequestShortSell: () -> Unit,
     onRequestCoverShort: (StockAsset) -> Unit,
@@ -1836,6 +2243,8 @@ private fun StockContent(
                     category = category,
                     watchOnly = watchOnly,
                     sort = sort,
+                    filter = filter,
+                    onSelectFilter = onSelectFilter,
                     query = query,
                     onQueryChange = onQueryChange,
                     onSelectAsset = onSelectAsset,
@@ -1845,6 +2254,9 @@ private fun StockContent(
                     onToggleWatch = onToggleWatch,
                     onOpenPositions = { onSelectTab(StockTab.POSITIONS) },
                     onPlaceBet = onPlaceBet,
+                    onShowBetHistory = onShowBetHistory,
+                    onSubscribeIpo = onSubscribeIpo,
+                    onShowIpoHistory = onShowIpoHistory,
                 )
 
                 StockTab.DETAIL -> DetailPage(
@@ -1858,6 +2270,8 @@ private fun StockContent(
                     onRequestLimitSell = onRequestLimitSell,
                     onRequestConditionBuy = onRequestConditionBuy,
                     onRequestConditionSell = onRequestConditionSell,
+                    onRequestAlert = onRequestAlert,
+                    onRequestTrailingStop = onRequestTrailingStop,
                     onRequestMarginBuy = onRequestMarginBuy,
                     onRequestShortSell = onRequestShortSell,
                     onRequestCoverShort = onRequestCoverShort,
@@ -1877,6 +2291,11 @@ private fun StockContent(
                     onCancelOrder = onCancelOrder,
                     onCancelAllOrders = onCancelAllOrders,
                     onShowTradeHistory = onShowTradeHistory,
+                    onQuickBuy = onQuickBuy,
+                    onQuickSell = onQuickSell,
+                    onModifyOrder = onModifyOrder,
+                    onRemoveAlert = onRemoveAlert,
+                    onShowAchievements = onShowAchievements,
                     onRequestRepayMargin = onRequestRepayMargin,
                     onRequestCoverShort = onRequestCoverShort,
                 )
@@ -1915,6 +2334,8 @@ private fun MarketPage(
     category: AssetCategory?,
     watchOnly: Boolean,
     sort: MarketSort,
+    filter: MarketFilter,
+    onSelectFilter: (MarketFilter) -> Unit,
     query: String,
     onQueryChange: (String) -> Unit,
     onSelectAsset: (StockAsset) -> Unit,
@@ -1924,13 +2345,17 @@ private fun MarketPage(
     onToggleWatch: (StockAsset) -> Unit,
     onOpenPositions: () -> Unit,
     onPlaceBet: (Boolean, Int) -> Unit,
+    onShowBetHistory: () -> Unit,
+    onSubscribeIpo: (IpoOffer, Int) -> Unit,
+    onShowIpoHistory: () -> Unit,
 ) {
     val keyword = query.trim()
-    // 有关键词时搜索全部品种，避免被当前分类或自选过滤掉。
+    // 有关键词时搜索全部品种，避免被当前分类或自选过滤掉；规则筛选始终生效。
+    val pooled = StockAsset.entries.filter { it.matchesFilter(filter) }
     val assets = if (keyword.isNotEmpty()) {
-        StockAsset.entries.filter { it.matchesSearch(keyword) }
+        pooled.filter { it.matchesSearch(keyword) }
     } else {
-        StockAsset.entries
+        pooled
             .filter { category == null || it.category == category }
             .filter { !watchOnly || state.isWatched(it) }
     }
@@ -1965,6 +2390,14 @@ private fun MarketPage(
             coins = coins,
             now = now,
             onPlaceBet = onPlaceBet,
+            onShowHistory = onShowBetHistory,
+        )
+        IpoCard(
+            state = state,
+            coins = coins,
+            now = now,
+            onSubscribe = onSubscribeIpo,
+            onShowHistory = onShowIpoHistory,
         )
         CategoryFilter(
             selected = category,
@@ -1972,6 +2405,25 @@ private fun MarketPage(
             onSelect = onSelectCategory,
             onToggleWatchOnly = onToggleWatchOnly,
         )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MarketFilter.entries.forEach { item ->
+                FilterChip(
+                    selected = filter == item,
+                    onClick = { onSelectFilter(item) },
+                    label = {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                )
+            }
+        }
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
@@ -2012,10 +2464,15 @@ private fun MarketPage(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = if (keyword.isNotEmpty()) {
-                        "${sorted.size} 个结果 · 搜索“$keyword”"
-                    } else {
-                        "${sorted.size} 个品种 · 点按查看详情与下单"
+                    text = buildString {
+                        if (keyword.isNotEmpty()) {
+                            append("${sorted.size} 个结果 · 搜索“$keyword”")
+                        } else {
+                            append("${sorted.size} 个品种 · 点按查看详情与下单")
+                        }
+                        if (filter != MarketFilter.ALL) {
+                            append(" · ${filter.label}")
+                        }
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2064,6 +2521,8 @@ private fun DetailPage(
     onRequestLimitSell: (Double?) -> Unit,
     onRequestConditionBuy: () -> Unit,
     onRequestConditionSell: () -> Unit,
+    onRequestAlert: (StockAsset) -> Unit,
+    onRequestTrailingStop: (StockAsset) -> Unit,
     onRequestMarginBuy: () -> Unit,
     onRequestShortSell: () -> Unit,
     onRequestCoverShort: (StockAsset) -> Unit,
@@ -2092,6 +2551,8 @@ private fun DetailPage(
             onRequestLimitSell = onRequestLimitSell,
             onRequestConditionBuy = onRequestConditionBuy,
             onRequestConditionSell = onRequestConditionSell,
+            onRequestAlert = { onRequestAlert(selectedAsset) },
+            onRequestTrailingStop = { onRequestTrailingStop(selectedAsset) },
             onRequestMarginBuy = onRequestMarginBuy,
             onRequestShortSell = onRequestShortSell,
             onRequestCoverShort = { onRequestCoverShort(selectedAsset) },
@@ -2115,6 +2576,11 @@ private fun PositionsPage(
     onCancelOrder: (StockOrder) -> Unit,
     onCancelAllOrders: () -> Unit,
     onShowTradeHistory: () -> Unit,
+    onQuickBuy: (StockAsset, Int) -> Unit,
+    onQuickSell: (StockAsset, Int) -> Unit,
+    onModifyOrder: (StockOrder) -> Unit,
+    onRemoveAlert: (PriceAlert) -> Unit,
+    onShowAchievements: () -> Unit,
     onRequestRepayMargin: () -> Unit,
     onRequestCoverShort: (StockAsset) -> Unit,
 ) {
@@ -2141,20 +2607,26 @@ private fun PositionsPage(
             onRepayMargin = onRequestRepayMargin,
             onShowReport = onShowReport,
             onRequestReset = onRequestReset,
+            onShowAchievements = onShowAchievements,
         )
+        AlertsSection(alerts = state.alerts, now = now, onRemove = onRemoveAlert)
         if (state.orders.isNotEmpty()) {
             OrdersSection(
                 state = state,
                 now = now,
                 onCancel = onCancelOrder,
                 onCancelAll = onCancelAllOrders,
+                onModify = onModifyOrder,
             )
         }
         HoldingsSection(
             state = state,
             now = now,
             onSelect = onSelectAsset,
+            onQuickBuy = onQuickBuy,
+            onQuickSell = onQuickSell,
         )
+        HoldingAllocationCard(state = state, now = now)
         if (state.shorts.isNotEmpty()) {
             ShortPositionsSection(
                 state = state,
@@ -2783,6 +3255,7 @@ private fun AccountCard(
     onRepayMargin: () -> Unit,
     onShowReport: () -> Unit,
     onRequestReset: () -> Unit,
+    onShowAchievements: () -> Unit,
 ) {
     val totalAssets = (coins + frozenCoins + marketValue + shortMargin + shortPnl - marginDebt)
         .coerceAtLeast(0)
@@ -3012,6 +3485,12 @@ private fun AccountCard(
                     Text("绩效报告", style = MaterialTheme.typography.labelMedium)
                 }
                 TextButton(
+                    onClick = onShowAchievements,
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                ) {
+                    Text("投资成就", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
                     onClick = onOpenFarm,
                     contentPadding = PaddingValues(horizontal = 2.dp),
                 ) {
@@ -3237,6 +3716,7 @@ private fun IndexBetCard(
     coins: Int,
     now: Long,
     onPlaceBet: (Boolean, Int) -> Unit,
+    onShowHistory: () -> Unit,
 ) {
     val active = state.activeBet
     var directionUp by remember { mutableStateOf(true) }
@@ -3291,6 +3771,14 @@ private fun IndexBetCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                if (state.betHistory.isNotEmpty()) {
+                    TextButton(
+                        onClick = onShowHistory,
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Text("历史", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
 
@@ -3442,6 +3930,171 @@ private fun IndexBetCard(
     }
 }
 
+/**
+ * 模拟打新：按交易日生成一只虚构新股，冻结金币申购，上市首日按模拟
+ * 开盘价自动卖出。中签率与首日价格都是本地确定性生成，不联网。
+ */
+@Composable
+private fun IpoCard(
+    state: StockState,
+    coins: Int,
+    now: Long,
+    onSubscribe: (IpoOffer, Int) -> Unit,
+    onShowHistory: () -> Unit,
+) {
+    val day = StockMarket.CN.currentOrNextTradingDay(now)?.dayIndex ?: return
+    val offer = remember(day) { ipoOfferForDay(day) }
+    var lots by remember(day) { mutableIntStateOf(1) }
+    val pending = state.ipo
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(BOLL_UPPER_COLOR.copy(alpha = 0.14f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Newspaper,
+                        contentDescription = null,
+                        tint = BOLL_UPPER_COLOR,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "新股申购",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "模拟打新 · 上市首日自动卖出",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (state.ipoHistory.isNotEmpty()) {
+                    TextButton(
+                        onClick = onShowHistory,
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Text("记录", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+
+            if (pending != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "${pending.name} ${pending.code}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "已申购 ${pending.lots} 手 · 冻结 ${pending.cost} 金币 · " +
+                                "发行价 ${formatPrice(pending.issuePrice)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "${formatBeijingDate(pending.listingDay)} 09:30 上市，" +
+                                "开盘后自动结算中签与卖出",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GOLD_COLOR,
+                        )
+                    }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${offer.name} ${offer.code}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "发行价 ${formatPrice(offer.issuePrice)} · " +
+                                "一手 ${offer.lotSize} 股需 ${offer.lotCost} 金币 · " +
+                                "${formatBeijingDate(offer.listingDay)} 上市",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (1..MAX_IPO_LOTS).forEach { option ->
+                        FilterChip(
+                            selected = lots == option,
+                            onClick = { lots = option },
+                            label = { Text("$option 手") },
+                        )
+                    }
+                }
+                val cost = offer.lotCost * lots
+                Button(
+                    onClick = { onSubscribe(offer, lots) },
+                    enabled = cost <= coins && cost > 0,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (cost <= coins) {
+                            "申购 $lots 手 · 冻结 $cost 金币"
+                        } else {
+                            "可用资金不足，需要 $cost 金币"
+                        },
+                    )
+                }
+                Text(
+                    text = "每 5 手约中 1 手，另有 30% 机会多中 1 手；未中签全额退款。" +
+                        "纯模拟玩法，不对应任何真实公司或证券。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            state.ipoHistory.firstOrNull()?.let { result ->
+                Text(
+                    text = buildString {
+                        append("上次：${result.name} ")
+                        if (result.allocated <= 0) {
+                            append("未中签，已全额退款")
+                        } else {
+                            append("中签 ${result.allocated} 手，首日 ")
+                            append(formatPrice(result.salePrice))
+                            append(" 卖出，净赚 ")
+                            append(formatSignedCoins(result.netPnl))
+                        }
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (result.allocated > 0 && result.netPnl > 0) {
+                        UP_COLOR
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun MoneyStat(
     label: String,
@@ -3482,6 +4135,8 @@ private fun AssetDetailCard(
     onRequestLimitSell: (Double?) -> Unit,
     onRequestConditionBuy: () -> Unit,
     onRequestConditionSell: () -> Unit,
+    onRequestAlert: () -> Unit,
+    onRequestTrailingStop: () -> Unit,
     onRequestMarginBuy: () -> Unit,
     onRequestShortSell: () -> Unit,
     onRequestCoverShort: () -> Unit,
@@ -4244,6 +4899,25 @@ private fun AssetDetailCard(
                     }
                 }
             }
+            if (!asset.isOption && !asset.isRepo) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onRequestAlert,
+                        contentPadding = compactPadding,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("到价提醒", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = onRequestTrailingStop,
+                        enabled = sellable > 0,
+                        contentPadding = compactPadding,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("追踪止损", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
             if (asset.marginEligible || asset.shortEligible || short != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (asset.marginEligible) {
@@ -4660,12 +5334,36 @@ private fun SessionChart(asset: StockAsset, now: Long, modifier: Modifier = Modi
     }
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val crossColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+    var cursor by remember(asset) { mutableStateOf<Int?>(null) }
 
     Column(modifier = modifier) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f)
+                .pointerInput(points.size) {
+                    detectTapGestures { offset ->
+                        val index = (offset.x / size.width * (points.size - 1))
+                            .roundToInt()
+                            .coerceIn(0, points.lastIndex)
+                        cursor = if (cursor == index) null else index
+                    }
+                }
+                .pointerInput(points.size) {
+                    detectDragGestures(
+                        onDragStart = { offset ->
+                            cursor = (offset.x / size.width * (points.size - 1))
+                                .roundToInt()
+                                .coerceIn(0, points.lastIndex)
+                        },
+                        onDrag = { change, _ ->
+                            cursor = (change.position.x / size.width * (points.size - 1))
+                                .roundToInt()
+                                .coerceIn(0, points.lastIndex)
+                        },
+                    )
+                },
         ) {
             val width = size.width
             val height = size.height
@@ -4716,6 +5414,24 @@ private fun SessionChart(asset: StockAsset, now: Long, modifier: Modifier = Modi
                 radius = 3.dp.toPx(),
                 center = Offset(width - 2.dp.toPx(), lastY),
             )
+            cursor?.let { raw ->
+                val index = raw.coerceIn(0, points.lastIndex)
+                val x = stepX * index
+                val y = yOf(points[index])
+                drawLine(
+                    color = crossColor,
+                    start = Offset(x, 0f),
+                    end = Offset(x, height),
+                    strokeWidth = 1f,
+                )
+                drawLine(
+                    color = crossColor,
+                    start = Offset(0f, y),
+                    end = Offset(width, y),
+                    strokeWidth = 1f,
+                )
+                drawCircle(color = lineColor, radius = 3.5.dp.toPx(), center = Offset(x, y))
+            }
         }
         Spacer(Modifier.height(3.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -4725,12 +5441,28 @@ private fun SessionChart(asset: StockAsset, now: Long, modifier: Modifier = Modi
                 color = labelColor,
             )
             Spacer(Modifier.weight(1f))
-            Text(
-                text = "${formatClock(marketState.dayStart)} - " +
-                    formatClock(if (now < marketState.dayEnd) now else marketState.dayEnd),
-                style = MaterialTheme.typography.labelSmall,
-                color = labelColor,
-            )
+            val index = cursor?.coerceIn(0, points.lastIndex)
+            if (index != null) {
+                val spanMillis = marketState.dayStart.let {
+                    maxOf(it, if (now < marketState.dayEnd) now else marketState.dayEnd)
+                } - marketState.dayStart
+                val time = marketState.dayStart + spanMillis * index / 120
+                val value = points[index]
+                Text(
+                    text = "${formatClock(time)} · ${asset.priceText(value)} · " +
+                        formatPercent((value / prevClose - 1.0) * 100.0),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (value >= prevClose) UP_COLOR else DOWN_COLOR,
+                )
+            } else {
+                Text(
+                    text = "${formatClock(marketState.dayStart)} - " +
+                        formatClock(if (now < marketState.dayEnd) now else marketState.dayEnd) +
+                        " · 点按查看",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = labelColor,
+                )
+            }
         }
     }
 }
@@ -4896,11 +5628,37 @@ private fun CandleChart(
     modifier: Modifier = Modifier,
 ) {
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val crossColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+    var cursor by remember(bars) { mutableStateOf<Int?>(null) }
     Column(modifier = modifier) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f)
+                .pointerInput(bars.size) {
+                    if (bars.isEmpty()) return@pointerInput
+                    detectTapGestures { offset ->
+                        val index = (offset.x / size.width * bars.size)
+                            .toInt()
+                            .coerceIn(0, bars.lastIndex)
+                        cursor = if (cursor == index) null else index
+                    }
+                }
+                .pointerInput(bars.size) {
+                    if (bars.isEmpty()) return@pointerInput
+                    detectDragGestures(
+                        onDragStart = { offset ->
+                            cursor = (offset.x / size.width * bars.size)
+                                .toInt()
+                                .coerceIn(0, bars.lastIndex)
+                        },
+                        onDrag = { change, _ ->
+                            cursor = (change.position.x / size.width * bars.size)
+                                .toInt()
+                                .coerceIn(0, bars.lastIndex)
+                        },
+                    )
+                },
         ) {
             if (bars.isEmpty()) return@Canvas
             val bands = if (indicator == ChartIndicator.BOLL) {
@@ -4953,6 +5711,46 @@ private fun CandleChart(
                 ChartIndicator.BOLL -> drawBollBands(analysis, slot) { yOf(it) }
                 ChartIndicator.RSI, ChartIndicator.MACD -> Unit
             }
+            cursor?.let { raw ->
+                val index = raw.coerceIn(0, bars.lastIndex)
+                val bar = bars[index]
+                val x = slot * index + slot / 2
+                val y = yOf(bar.close)
+                drawLine(
+                    color = crossColor,
+                    start = Offset(x, 0f),
+                    end = Offset(x, size.height),
+                    strokeWidth = 1f,
+                )
+                drawLine(
+                    color = crossColor,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = 1f,
+                )
+                drawCircle(
+                    color = if (bar.isUp) UP_COLOR else DOWN_COLOR,
+                    radius = 3.5.dp.toPx(),
+                    center = Offset(x, y),
+                )
+            }
+        }
+        val picked = cursor?.let { bars.getOrNull(it) }
+        if (picked != null) {
+            val index = bars.indexOf(picked)
+            val prev = bars.getOrNull(index - 1)?.close ?: picked.open
+            val changePercent = (picked.close / prev - 1.0) * 100.0
+            Text(
+                text = "${formatDayLabel(picked.dayIndex)} · 开 " +
+                    "${formatPrice(picked.open)} 高 ${formatPrice(picked.high)} " +
+                    "低 ${formatPrice(picked.low)} 收 ${formatPrice(picked.close)} · " +
+                    formatPercent(changePercent),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (changePercent >= 0) UP_COLOR else DOWN_COLOR,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         Spacer(Modifier.height(3.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -5432,6 +6230,27 @@ private fun StockChip(
     }
 }
 
+/** 行情筛选：按交易规则挑选品种，可叠加在分类与搜索之上。 */
+private enum class MarketFilter(val label: String) {
+    ALL("全部"),
+    T_PLUS_ZERO("T+0"),
+    MARGIN("融资融券"),
+    SHORT("可做空"),
+    LEVERAGE("带杠杆"),
+    NO_LIMIT("无涨跌停"),
+    LOW_RISK("低风险"),
+}
+
+private fun StockAsset.matchesFilter(filter: MarketFilter): Boolean = when (filter) {
+    MarketFilter.ALL -> true
+    MarketFilter.T_PLUS_ZERO -> !tPlusOne
+    MarketFilter.MARGIN -> marginEligible
+    MarketFilter.SHORT -> shortEligible
+    MarketFilter.LEVERAGE -> leverage > 1
+    MarketFilter.NO_LIMIT -> dailyLimit <= 0.0
+    MarketFilter.LOW_RISK -> riskLabel == "极低" || riskLabel == "低" || riskLabel == "中低"
+}
+
 /** 行情列表排序：默认按品种顺序，或按当日涨跌幅从高到低 / 从低到高。 */
 private enum class MarketSort(val label: String) {
     DEFAULT("默认"),
@@ -5640,6 +6459,8 @@ private fun HoldingsSection(
     state: StockState,
     now: Long,
     onSelect: (StockAsset) -> Unit,
+    onQuickBuy: (StockAsset, Int) -> Unit,
+    onQuickSell: (StockAsset, Int) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5693,11 +6514,14 @@ private fun HoldingsSection(
                             MaterialTheme.colorScheme.outlineVariant,
                         ),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = asset.displayName,
                                     style = MaterialTheme.typography.titleSmall,
@@ -5721,14 +6545,61 @@ private fun HoldingsSection(
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "${formatSignedCoins(pnl)} 金币",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = pnlColor(pnl),
+                                    )
+                                    Text(
+                                        text = "浮动 · ${formatPercent(returnPercent)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(
+                                    onClick = { onQuickBuy(asset, asset.oneLotQuantity) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                ) {
+                                    Text(
+                                        text = "加仓 ${asset.oneLotQuantity}${asset.unit}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                                if (sellable > 0) {
+                                    TextButton(
+                                        onClick = {
+                                            onQuickSell(
+                                                asset,
+                                                (sellable / 2).coerceAtLeast(1),
+                                            )
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = "减半",
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onQuickSell(asset, sellable) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = "清仓",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = DOWN_COLOR,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
                                 Text(
-                                    text = "${formatSignedCoins(pnl)} 金币",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = pnlColor(pnl),
-                                )
-                                Text(
-                                    text = "浮动 · ${formatPercent(returnPercent)}",
+                                    text = "点卡片看详情",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -5739,6 +6610,143 @@ private fun HoldingsSection(
         }
     }
 }
+
+/** 持仓分布：按市值画环形图，并列出各品种的浮动盈亏贡献。 */
+@Composable
+private fun HoldingAllocationCard(state: StockState, now: Long) {
+    if (state.holdings.isEmpty()) return
+    val rows = state.holdings.values.mapNotNull { holding ->
+        val asset = StockAsset.fromId(holding.assetId) ?: return@mapNotNull null
+        val price = asset.priceAt(now)
+        val value = holding.marketValue(asset, price)
+        if (value <= 0) return@mapNotNull null
+        AllocationRow(
+            asset = asset,
+            value = value,
+            pnl = holding.unrealizedPnl(asset, price),
+        )
+    }.sortedByDescending { it.value }
+    if (rows.isEmpty()) return
+    val total = rows.sumOf { it.value }.coerceAtLeast(1)
+    val palette = listOf(
+        MaterialTheme.colorScheme.primary,
+        GOLD_COLOR,
+        DOWN_COLOR,
+        UP_COLOR,
+        BOLL_LOWER_COLOR,
+        RSI_COLOR,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "持仓分布",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "按市值 ${formatCoins(total)} 金币",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Canvas(modifier = Modifier.size(104.dp)) {
+                    val stroke = 15.dp.toPx()
+                    val inset = stroke / 2
+                    val arcSize = Size(size.width - stroke, size.height - stroke)
+                    var start = -90f
+                    rows.forEachIndexed { index, row ->
+                        val sweep = row.value.toFloat() / total * 360f
+                        drawArc(
+                            color = palette[index % palette.size],
+                            startAngle = start,
+                            sweepAngle = (sweep - 0.6f).coerceAtLeast(0.6f),
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(width = stroke),
+                        )
+                        start += sweep
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    rows.take(4).forEachIndexed { index, row ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(
+                                        palette[index % palette.size],
+                                        CircleShape,
+                                    ),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = row.asset.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "%.0f%%",
+                                    row.value.toDouble() / total * 100,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (rows.size > 4) {
+                        Text(
+                            text = "另有 ${rows.size - 4} 个品种",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        val best = rows.maxByOrNull { it.pnl }
+        val worst = rows.minByOrNull { it.pnl }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "贡献最大：${best?.asset?.displayName ?: "-"} " +
+                    "${formatSignedCoins(best?.pnl ?: 0)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = pnlColor(best?.pnl ?: 0),
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "拖累最多：${worst?.asset?.displayName ?: "-"} " +
+                    "${formatSignedCoins(worst?.pnl ?: 0)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = pnlColor(worst?.pnl ?: 0),
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+private data class AllocationRow(
+    val asset: StockAsset,
+    val value: Int,
+    val pnl: Int,
+)
 
 @Composable
 private fun ShortPositionsSection(
@@ -5817,12 +6825,74 @@ private fun ShortPositionsSection(
     }
 }
 
+/** 到价提醒列表：只在本机提示，不占用资金。 */
+@Composable
+private fun AlertsSection(
+    alerts: List<PriceAlert>,
+    now: Long,
+    onRemove: (PriceAlert) -> Unit,
+) {
+    if (alerts.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "到价提醒",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "${alerts.size} 条 · 触发后自动移除",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        alerts.sortedByDescending { it.placedAt }.forEach { alert ->
+            val asset = StockAsset.fromId(alert.assetId) ?: return@forEach
+            val price = asset.priceAt(now)
+            val distance = (alert.targetPrice / price - 1.0) * 100.0
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${asset.displayName} " +
+                                (if (alert.above) "涨到" else "跌到") +
+                                " ${asset.priceText(alert.targetPrice)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "现价 ${asset.priceText(price)} · 距离 " +
+                                formatPercent(distance),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        onClick = { onRemove(alert) },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Text("删除", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun OrdersSection(
     state: StockState,
     now: Long,
     onCancel: (StockOrder) -> Unit,
     onCancelAll: () -> Unit,
+    onModify: (StockOrder) -> Unit,
 ) {
     var confirmCancelAll by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5866,11 +6936,13 @@ private fun OrdersSection(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Tag(
                                 text = when {
+                                    order.isTrailing -> "追踪"
                                     order.isConditional -> "条件"
                                     order.isBuy -> "买入"
                                     else -> "卖出"
                                 },
                                 color = when {
+                                    order.isTrailing -> GOLD_COLOR
                                     order.isConditional -> GOLD_COLOR
                                     order.isBuy -> UP_COLOR
                                     else -> DOWN_COLOR
@@ -5885,7 +6957,12 @@ private fun OrdersSection(
                         }
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            text = if (order.isConditional) {
+                            text = if (order.isTrailing) {
+                                "最高 ${asset.priceText(order.extremePrice)} · " +
+                                    "回落 ${formatPercent(order.trailingPercent)} 卖出 · " +
+                                    "${order.quantity}${asset.unit} · 现价 " +
+                                    asset.priceText(currentPrice)
+                            } else if (order.isConditional) {
                                 val arrow = if (order.triggerAbove) "≥" else "≤"
                                 "触发价 $arrow ${asset.priceText(order.triggerPrice)} · " +
                                     "${order.quantity}${asset.unit} · 现价 " +
@@ -5900,7 +6977,16 @@ private fun OrdersSection(
                         )
                         Text(
                             text = buildString {
-                                if (order.isConditional) {
+                                if (order.isTrailing) {
+                                    append(
+                                        if (order.triggeredAt > 0L) {
+                                            "已触发，等待成交"
+                                        } else {
+                                            "触发后按市价卖出"
+                                        },
+                                    )
+                                    append(" · 占用 ${order.quantity}${asset.unit} 可卖数量")
+                                } else if (order.isConditional) {
                                     append(
                                         if (order.triggeredAt > 0L) {
                                             "已触发，等待成交"
@@ -5927,6 +7013,14 @@ private fun OrdersSection(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (!order.isConditional && !order.isTrailing) {
+                        TextButton(
+                            onClick = { onModify(order) },
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                        ) {
+                            Text("改价", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                     TextButton(onClick = { onCancel(order) }) {
                         Text("撤单")
@@ -6073,7 +7167,12 @@ private fun TradeHistoryRow(trade: StockTrade, now: Long) {
                     text = "${trade.quantity}${asset.unit} @ " +
                         "${asset.priceText(trade.price)} · " +
                         formatHistoryTime(trade.timeMillis, now) +
-                        if (trade.note.isNotBlank()) " · ${trade.note}" else "",
+                        if (trade.note.isNotBlank()) " · ${trade.note}" else "" +
+                        if (trade.holdingDays != null) {
+                            " · 持有 ${trade.holdingDays} 天"
+                        } else {
+                            ""
+                        },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -6086,14 +7185,20 @@ private fun TradeHistoryRow(trade: StockTrade, now: Long) {
                     fontWeight = FontWeight.SemiBold,
                 )
                 val totalFee = trade.fee + trade.tax
+                val pnl = trade.realizedPnl
                 Text(
                     text = when {
+                        pnl != null && !isDividend -> "盈亏 ${formatSignedCoins(pnl)}"
                         isDividend -> if (trade.tax > 0) "红利税 ${trade.tax}" else "免税到账"
                         trade.isBuy -> "佣金 ${trade.fee}"
                         else -> "费用 $totalFee"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        pnl != null && !isDividend ->
+                            if (pnl >= 0) UP_COLOR else DOWN_COLOR
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
         }
@@ -6183,6 +7288,810 @@ private fun TradeHistoryDialog(
             }
         },
     )
+}
+
+/**
+ * 到价提醒：价格触及时只在应用内弹提示，不会自动下单，也不联网。
+ */
+@Composable
+private fun PriceAlertDialog(
+    asset: StockAsset,
+    now: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (Double, Boolean) -> Unit,
+) {
+    val current = asset.priceAt(now)
+    var above by remember(asset.id) { mutableStateOf(true) }
+    var priceInput by remember(asset.id) {
+        mutableStateOf(
+            String.format(Locale.US, "%.${asset.priceDecimals}f", current * 1.03),
+        )
+    }
+    val target = priceInput.toDoubleOrNull() ?: 0.0
+    fun suggestion(up: Boolean): String = String.format(
+        Locale.US,
+        "%.${asset.priceDecimals}f",
+        current * if (up) 1.03 else 0.97,
+    )
+    val valid = target > 0.0 && if (above) target > current else target < current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("到价提醒") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${asset.displayName} 现价 ${asset.priceText(current)} 金币",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = above,
+                        onClick = {
+                            above = true
+                            priceInput = suggestion(true)
+                        },
+                        label = { Text("涨到") },
+                    )
+                    FilterChip(
+                        selected = !above,
+                        onClick = {
+                            above = false
+                            priceInput = suggestion(false)
+                        },
+                        label = { Text("跌到") },
+                    )
+                }
+                OutlinedTextField(
+                    value = priceInput,
+                    onValueChange = { input ->
+                        priceInput = input.filter { it.isDigit() || it == '.' }.take(10)
+                    },
+                    label = { Text("目标价（金币）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = if (valid) {
+                        "现价${if (above) "涨到" else "跌到"} ${asset.priceText(target)} 时提醒"
+                    } else {
+                        "目标价需${if (above) "高于" else "低于"}现价"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (valid) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+                Text(
+                    text = "只在应用内提示，不会自动下单；触发后自动删除这条提醒。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(target, above) }, enabled = valid) {
+                Text("设置提醒")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/**
+ * 追踪止损：按当前价预览触发价，实际触发价以挂单后记录的最高价计算。
+ */
+@Composable
+private fun TrailingStopDialog(
+    asset: StockAsset,
+    now: Long,
+    sellable: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Double, Int) -> Unit,
+) {
+    val current = asset.priceAt(now)
+    val options = listOf(3.0, 5.0, 8.0, 10.0)
+    var percent by remember(asset.id) { mutableStateOf(5.0) }
+    var quantityInput by remember(asset.id, sellable) {
+        mutableStateOf(sellable.toString())
+    }
+    val quantity = quantityInput.toIntOrNull()?.coerceIn(0, sellable) ?: 0
+    val stopPrice = current * (1.0 - percent / 100.0)
+    val valid = sellable > 0 && quantity > 0
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("追踪止损") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${asset.displayName} 现价 ${asset.priceText(current)} 金币 · " +
+                        "可委托卖出 $sellable${asset.unit}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    options.forEach { option ->
+                        FilterChip(
+                            selected = percent == option,
+                            onClick = { percent = option },
+                            label = {
+                                Text(
+                                    text = "${option.toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = quantityInput,
+                    onValueChange = { input ->
+                        quantityInput = input.filter(Char::isDigit).take(7)
+                    },
+                    label = { Text("委托数量（${asset.unit}）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (sellable > 0) {
+                    TextButton(
+                        onClick = { quantityInput = sellable.toString() },
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            text = "全部 $sellable${asset.unit}",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+                OrderRow("回落比例", formatUnsignedPercent(percent))
+                OrderRow("按现价触发价", asset.priceText(stopPrice), strong = true)
+                Text(
+                    text = "挂单后记录最高价，从最高价回落设定比例时按市价卖出。" +
+                        "卖出委托不冻结金币；收盘仍未触发会自动撤单。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (sellable <= 0) {
+                    Text(
+                        text = "当前没有可委托卖出的持仓。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(percent, quantity) },
+                enabled = valid,
+            ) {
+                Text("挂追踪止损")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/**
+ * 限价委托改价：只改价格，数量与有效期不变；买入按新价补冻或退回差额。
+ */
+@Composable
+private fun ModifyOrderDialog(
+    order: StockOrder,
+    asset: StockAsset,
+    now: Long,
+    coins: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Double) -> Unit,
+) {
+    var priceInput by remember(order.id) {
+        mutableStateOf(
+            String.format(Locale.US, "%.${asset.priceDecimals}f", order.limitPrice),
+        )
+    }
+    val price = priceInput.toDoubleOrNull() ?: 0.0
+    val prevClose = asset.previousClosePrice(now)
+    val lower = if (asset.dailyLimit > 0.0) prevClose * (1.0 - asset.dailyLimit) else 0.0
+    val upper = if (asset.dailyLimit > 0.0) {
+        prevClose * (1.0 + asset.dailyLimit)
+    } else {
+        Double.MAX_VALUE
+    }
+    val inRange = price > 0.0 && price >= lower - 1e-9 && price <= upper + 1e-9
+    val newFrozen = if (order.isBuy) asset.buyCost(order.quantity, price) else 0
+    val delta = newFrozen - order.frozenCoins
+    val affordable = delta <= coins
+    val valid = inRange && affordable
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("修改委托价") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${asset.displayName} · ${order.quantity}${asset.unit} · " +
+                        "原委托价 ${asset.priceText(order.limitPrice)}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = priceInput,
+                    onValueChange = { input ->
+                        priceInput = input.filter { it.isDigit() || it == '.' }.take(10)
+                    },
+                    label = { Text("新委托价（金币）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (asset.dailyLimit > 0.0) {
+                    Text(
+                        text = "今日涨跌停区间 ${asset.priceText(lower)}–" +
+                            "${asset.priceText(upper)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (order.isBuy) {
+                    OrderRow("当前冻结", "${formatCoins(order.frozenCoins)} 金币")
+                    OrderRow("改价后冻结", "${formatCoins(newFrozen)} 金币")
+                    OrderRow(
+                        label = "冻结变化",
+                        value = when {
+                            delta > 0 -> "补冻结 ${formatCoins(delta)}"
+                            delta < 0 -> "退回 ${formatCoins(-delta)}"
+                            else -> "不变"
+                        },
+                        strong = true,
+                    )
+                    if (!affordable) {
+                        Text(
+                            text = "可用资金不足，改价还需补冻结 ${formatCoins(delta)} 金币。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "卖出委托不冻结资金，成交时按新委托价结算。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!inRange) {
+                    Text(
+                        text = "委托价需大于 0 且在涨跌停区间内。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Text(
+                    text = "只修改价格，委托数量与当日有效期保持不变。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(price) }, enabled = valid) {
+                Text("确认改价")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/** 单条投资成就的展示数据。 */
+private data class Achievement(
+    val title: String,
+    val description: String,
+    val progress: String,
+    val fraction: Float,
+    val unlocked: Boolean,
+)
+
+/**
+ * 投资成就：全部由本地存档中的成交、持仓、竞猜与打新记录派生，
+ * 不额外写入存档，也不会因为重装或换机丢失。
+ */
+@Composable
+private fun AchievementsDialog(
+    state: StockState,
+    coins: Int,
+    now: Long,
+    onDismiss: () -> Unit,
+) {
+    val closed = state.winTrades + state.lossTrades
+    val rate = state.winRate()
+    val totalAssets = state.totalAssets(coins, now)
+    fun ratio(value: Int, target: Int): Float =
+        (value.toFloat() / target).coerceIn(0f, 1f)
+    val items = listOf(
+        Achievement(
+            title = "初入市场",
+            description = "完成第一笔买入或卖出",
+            progress = "已成交 ${state.trades} 笔",
+            fraction = ratio(state.trades, 1),
+            unlocked = state.trades >= 1,
+        ),
+        Achievement(
+            title = "交易常客",
+            description = "累计成交 20 笔",
+            progress = "${state.trades.coerceAtMost(20)}/20 笔",
+            fraction = ratio(state.trades, 20),
+            unlocked = state.trades >= 20,
+        ),
+        Achievement(
+            title = "百笔老手",
+            description = "累计成交 100 笔",
+            progress = "${state.trades.coerceAtMost(100)}/100 笔",
+            fraction = ratio(state.trades, 100),
+            unlocked = state.trades >= 100,
+        ),
+        Achievement(
+            title = "首战告捷",
+            description = "第一次平仓盈利",
+            progress = "盈利平仓 ${state.winTrades} 次",
+            fraction = ratio(state.winTrades, 1),
+            unlocked = state.winTrades >= 1,
+        ),
+        Achievement(
+            title = "稳定胜率",
+            description = "平仓满 5 次且胜率达到 60%",
+            progress = if (rate != null) {
+                "胜率 ${String.format(Locale.US, "%.0f%%", rate * 100)} · 已平仓 $closed 次"
+            } else {
+                "还没有平仓记录"
+            },
+            fraction = if (closed >= 5) {
+                ((rate ?: 0.0) / 0.6).toFloat().coerceIn(0f, 1f)
+            } else {
+                ratio(closed, 5)
+            },
+            unlocked = closed >= 5 && (rate ?: 0.0) >= 0.6,
+        ),
+        Achievement(
+            title = "千币盈利",
+            description = "累计已实现盈亏达到 1,000 金币",
+            progress = "已实现 ${formatSignedCoins(state.realizedCoins)}",
+            fraction = ratio(state.realizedCoins.coerceAtLeast(0), 1_000),
+            unlocked = state.realizedCoins >= 1_000,
+        ),
+        Achievement(
+            title = "万币盈利",
+            description = "累计已实现盈亏达到 10,000 金币",
+            progress = "已实现 ${formatSignedCoins(state.realizedCoins)}",
+            fraction = ratio(state.realizedCoins.coerceAtLeast(0), 10_000),
+            unlocked = state.realizedCoins >= 10_000,
+        ),
+        Achievement(
+            title = "组合分散",
+            description = "同时持有 5 个不同品种",
+            progress = "当前持有 ${state.holdings.size} 个品种",
+            fraction = ratio(state.holdings.size, 5),
+            unlocked = state.holdings.size >= 5,
+        ),
+        Achievement(
+            title = "空头玩家",
+            description = "持有融券或期货空单",
+            progress = "当前 ${state.shorts.size} 个空头品种",
+            fraction = ratio(state.shorts.size, 1),
+            unlocked = state.shorts.isNotEmpty(),
+        ),
+        Achievement(
+            title = "融资体验",
+            description = "使用融资买入并产生负债",
+            progress = "当前负债 ${formatCoins(state.marginDebt)} 金币",
+            fraction = ratio(state.marginDebt, 1),
+            unlocked = state.marginDebt > 0,
+        ),
+        Achievement(
+            title = "竞猜开门红",
+            description = "第一次猜中综合指数涨跌",
+            progress = "猜中 ${state.betWins} 次",
+            fraction = ratio(state.betWins, 1),
+            unlocked = state.betWins >= 1,
+        ),
+        Achievement(
+            title = "竞猜十局",
+            description = "累计参与 10 次指数涨跌竞猜",
+            progress = "${(state.betWins + state.betLosses).coerceAtMost(10)}/10 次",
+            fraction = ratio(state.betWins + state.betLosses, 10),
+            unlocked = state.betWins + state.betLosses >= 10,
+        ),
+        Achievement(
+            title = "打新首秀",
+            description = "完成一次模拟新股申购并等待上市",
+            progress = "已完成 ${state.ipoHistory.size} 次",
+            fraction = ratio(state.ipoHistory.size, 1),
+            unlocked = state.ipoHistory.isNotEmpty(),
+        ),
+        Achievement(
+            title = "中签好运",
+            description = "模拟打新成功中签",
+            progress = "中签 ${state.ipoHistory.count { it.allocated > 0 }} 次",
+            fraction = ratio(state.ipoHistory.count { it.allocated > 0 }, 1),
+            unlocked = state.ipoHistory.any { it.allocated > 0 },
+        ),
+        Achievement(
+            title = "自选观察",
+            description = "自选股加入 5 个品种",
+            progress = "${state.watchlist.size.coerceAtMost(5)}/5 个",
+            fraction = ratio(state.watchlist.size, 5),
+            unlocked = state.watchlist.size >= 5,
+        ),
+        Achievement(
+            title = "小有资产",
+            description = "账户总资产达到 50,000 金币",
+            progress = "当前 ${formatCoins(totalAssets)} 金币",
+            fraction = ratio(totalAssets.coerceAtLeast(0), 50_000),
+            unlocked = totalAssets >= 50_000,
+        ),
+        Achievement(
+            title = "资产进阶",
+            description = "账户总资产达到 100,000 金币",
+            progress = "当前 ${formatCoins(totalAssets)} 金币",
+            fraction = ratio(totalAssets.coerceAtLeast(0), 100_000),
+            unlocked = totalAssets >= 100_000,
+        ),
+    )
+    val unlockedCount = items.count { it.unlocked }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("投资成就") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "已达成 $unlockedCount / ${items.size} 项",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GOLD_COLOR,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    items.forEach { item -> AchievementRow(item) }
+                }
+                Text(
+                    text = "成就由本地模拟记录自动计算，不涉及真实证券账户或真实资金。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+@Composable
+private fun AchievementRow(item: Achievement) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (item.unlocked) {
+            GOLD_COLOR.copy(alpha = 0.10f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            1.dp,
+            if (item.unlocked) {
+                GOLD_COLOR.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (item.unlocked) "已达成" else item.progress,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (item.unlocked) {
+                        GOLD_COLOR
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            Text(
+                text = item.description,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(item.fraction)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(if (item.unlocked) GOLD_COLOR else MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
+    }
+}
+
+/** 指数竞猜历史：逐笔展示方向、指数涨跌与返还，并统计连续猜中。 */
+@Composable
+private fun BetHistoryDialog(
+    history: List<IndexBetResult>,
+    now: Long,
+    onDismiss: () -> Unit,
+) {
+    val wins = history.count { it.won }
+    val losses = history.count { !it.won && !it.flat }
+    val settled = wins + losses
+    val rate = if (settled > 0) wins.toDouble() / settled * 100.0 else null
+    var currentStreak = 0
+    for (item in history) {
+        if (item.won) currentStreak++ else break
+    }
+    var longestStreak = 0
+    var running = 0
+    history.asReversed().forEach { item ->
+        if (item.won) {
+            running++
+            if (running > longestStreak) longestStreak = running
+        } else {
+            running = 0
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("竞猜记录") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ReportStat(
+                        label = "参与",
+                        value = "${history.size} 次",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ReportStat(
+                        label = "胜率",
+                        value = rate?.let { String.format(Locale.US, "%.0f%%", it) } ?: "-",
+                        tint = if ((rate ?: 0.0) >= 50.0) UP_COLOR else DOWN_COLOR,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ReportStat(
+                        label = "当前连胜",
+                        value = "${currentStreak} 场",
+                        tint = if (currentStreak > 0) GOLD_COLOR else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ReportStat(
+                        label = "最长连胜",
+                        value = "${longestStreak} 场",
+                        tint = GOLD_COLOR,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ReportStat(
+                        label = "猜中",
+                        value = "${wins} 次",
+                        tint = UP_COLOR,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ReportStat(
+                        label = "猜错",
+                        value = "${losses} 次",
+                        tint = DOWN_COLOR,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (history.isEmpty()) {
+                    Text(
+                        text = "还没有竞猜记录。猜中返还两倍本金，平局退还本金。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        history.forEach { item -> BetHistoryRow(item) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+@Composable
+private fun BetHistoryRow(item: IndexBetResult) {
+    val tint = when {
+        item.flat -> GOLD_COLOR
+        item.won -> UP_COLOR
+        else -> DOWN_COLOR
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${formatBeijingDate(item.dayIndex)} · " +
+                        if (item.directionUp) "看涨" else "看跌",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "指数 ${formatPercent(item.changePercent)} · " +
+                        "下注 ${item.stake} 金币",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = when {
+                        item.flat -> "平局"
+                        item.won -> "猜中"
+                        else -> "猜错"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tint,
+                )
+                Text(
+                    text = when {
+                        item.flat -> "退还 ${item.payout}"
+                        item.won -> "返还 ${item.payout}"
+                        else -> "损失 ${item.stake}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/** 模拟打新历史：中签手数、上市首日卖出价与净盈亏。 */
+@Composable
+private fun IpoHistoryDialog(
+    history: List<IpoResult>,
+    onDismiss: () -> Unit,
+) {
+    val allocated = history.count { it.allocated > 0 }
+    val net = history.sumOf { it.netPnl }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("打新记录") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ReportStat(
+                        label = "申购次数",
+                        value = "${history.size} 次",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ReportStat(
+                        label = "中签次数",
+                        value = "${allocated} 次",
+                        tint = GOLD_COLOR,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ReportStat(
+                        label = "累计净盈亏",
+                        value = formatSignedCoins(net),
+                        tint = pnlColor(net),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (history.isEmpty()) {
+                    Text(
+                        text = "还没有打新记录。新股在上市日 09:30 按模拟开盘价自动卖出。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        history.forEach { item -> IpoHistoryRow(item) }
+                    }
+                }
+                Text(
+                    text = "模拟新股由本地时间确定性生成，不对应任何真实公司，也不涉及真实资金。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+@Composable
+private fun IpoHistoryRow(item: IpoResult) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${item.name} ${item.code}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "${formatBeijingDate(item.listingDay)} 上市 · " +
+                        "申购 ${item.lots} 手 · 发行价 ${formatPrice(item.issuePrice)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = if (item.allocated > 0) "中签 ${item.allocated} 手" else "未中签",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (item.allocated > 0) GOLD_COLOR else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = if (item.allocated > 0) {
+                        "首日 ${formatPrice(item.salePrice)} · ${formatSignedCoins(item.netPnl)}"
+                    } else {
+                        "申购款已退回"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }
 
 /**

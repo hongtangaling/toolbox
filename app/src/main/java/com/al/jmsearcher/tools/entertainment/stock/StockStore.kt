@@ -81,6 +81,8 @@ internal fun encodeStockState(state: StockState): String {
                 put("fee", trade.fee)
                 put("tax", trade.tax)
                 if (trade.note.isNotBlank()) put("note", trade.note)
+                if (trade.realizedPnl != null) put("realizedPnl", trade.realizedPnl)
+                if (trade.holdingDays != null) put("holdingDays", trade.holdingDays)
             },
         )
     }
@@ -101,6 +103,11 @@ internal fun encodeStockState(state: StockState): String {
                     put("triggerPrice", order.triggerPrice)
                     put("triggerAbove", order.triggerAbove)
                     if (order.triggeredAt > 0L) put("triggeredAt", order.triggeredAt)
+                }
+                if (order.trailingPercent > 0.0) {
+                    put("trailingPercent", order.trailingPercent)
+                    put("extremePrice", order.extremePrice)
+                    if (order.lastTrailAt > 0L) put("lastTrailAt", order.lastTrailAt)
                 }
             },
         )
@@ -169,6 +176,64 @@ internal fun encodeStockState(state: StockState): String {
             put("payout", result.payout)
         }
     }
+    val betHistory = JSONArray()
+    state.betHistory.take(MAX_BET_HISTORY).forEach { result ->
+        betHistory.put(
+            JSONObject().apply {
+                put("day", result.dayIndex)
+                put("up", result.directionUp)
+                put("stake", result.stake)
+                put("change", result.changePercent)
+                put("won", result.won)
+                put("flat", result.flat)
+                put("payout", result.payout)
+            },
+        )
+    }
+    val alerts = JSONArray()
+    state.alerts.take(MAX_PRICE_ALERTS).forEach { alert ->
+        alerts.put(
+            JSONObject().apply {
+                put("id", alert.id)
+                put("asset", alert.assetId)
+                put("target", alert.targetPrice)
+                put("above", alert.above)
+                put("placedAt", alert.placedAt)
+            },
+        )
+    }
+    val ipo = state.ipo?.let { item ->
+        JSONObject().apply {
+            put("code", item.code)
+            put("name", item.name)
+            put("issuePrice", item.issuePrice)
+            put("lotSize", item.lotSize)
+            put("lots", item.lots)
+            put("cost", item.cost)
+            put("day", item.dayIndex)
+            put("listingDay", item.listingDay)
+            put("listingTime", item.listingTime)
+        }
+    }
+    val ipoHistory = JSONArray()
+    state.ipoHistory.take(MAX_IPO_HISTORY).forEach { item ->
+        ipoHistory.put(
+            JSONObject().apply {
+                put("code", item.code)
+                put("name", item.name)
+                put("issuePrice", item.issuePrice)
+                put("lotSize", item.lotSize)
+                put("lots", item.lots)
+                put("allocated", item.allocated)
+                put("cost", item.cost)
+                put("salePrice", item.salePrice)
+                put("proceeds", item.proceeds)
+                put("day", item.dayIndex)
+                put("listingDay", item.listingDay)
+                put("listingTime", item.listingTime)
+            },
+        )
+    }
     return JSONObject().apply {
         put("trades", state.trades)
         put("realizedCoins", state.realizedCoins)
@@ -192,6 +257,10 @@ internal fun encodeStockState(state: StockState): String {
         if (lastBetResult != null) put("lastBetResult", lastBetResult)
         if (state.betWins > 0) put("betWins", state.betWins)
         if (state.betLosses > 0) put("betLosses", state.betLosses)
+        if (betHistory.length() > 0) put("betHistory", betHistory)
+        if (alerts.length() > 0) put("alerts", alerts)
+        if (ipo != null) put("ipo", ipo)
+        if (ipoHistory.length() > 0) put("ipoHistory", ipoHistory)
     }.toString()
 }
 
@@ -245,6 +314,16 @@ internal fun decodeStockState(raw: String?): StockState {
                     fee = item.optInt("fee", 0).coerceAtLeast(0),
                     tax = item.optInt("tax", 0).coerceAtLeast(0),
                     note = item.optString("note").take(24),
+                    realizedPnl = if (item.has("realizedPnl")) {
+                        item.optInt("realizedPnl", 0)
+                    } else {
+                        null
+                    },
+                    holdingDays = if (item.has("holdingDays")) {
+                        item.optInt("holdingDays", 0).coerceAtLeast(0)
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -280,6 +359,12 @@ internal fun decodeStockState(raw: String?): StockState {
                         .coerceAtLeast(0.0),
                     triggerAbove = item.optBoolean("triggerAbove", false),
                     triggeredAt = item.optLong("triggeredAt", 0L)
+                        .coerceAtLeast(0L),
+                    trailingPercent = item.optDouble("trailingPercent", 0.0)
+                        .coerceIn(0.0, 50.0),
+                    extremePrice = item.optDouble("extremePrice", 0.0)
+                        .coerceAtLeast(0.0),
+                    lastTrailAt = item.optLong("lastTrailAt", 0L)
                         .coerceAtLeast(0L),
                 )
             }
@@ -398,6 +483,101 @@ internal fun decodeStockState(raw: String?): StockState {
                 )
             }
         }
+        val betHistory = ArrayList<IndexBetResult>()
+        val betHistoryArray = json.optJSONArray("betHistory")
+        if (betHistoryArray != null) {
+            for (index in 0 until betHistoryArray.length()) {
+                if (betHistory.size >= MAX_BET_HISTORY) break
+                val item = betHistoryArray.optJSONObject(index) ?: continue
+                val stake = item.optInt("stake", 0)
+                val dayIndex = item.optLong("day", 0L)
+                if (stake <= 0 || dayIndex <= 0L) continue
+                betHistory += IndexBetResult(
+                    dayIndex = dayIndex,
+                    directionUp = item.optBoolean("up", true),
+                    stake = stake,
+                    changePercent = item.optDouble("change", 0.0)
+                        .coerceIn(-100.0, 100.0),
+                    won = item.optBoolean("won", false),
+                    flat = item.optBoolean("flat", false),
+                    payout = item.optInt("payout", 0).coerceAtLeast(0),
+                )
+            }
+        }
+        val alerts = ArrayList<PriceAlert>()
+        val alertArray = json.optJSONArray("alerts")
+        if (alertArray != null) {
+            for (index in 0 until alertArray.length()) {
+                if (alerts.size >= MAX_PRICE_ALERTS) break
+                val item = alertArray.optJSONObject(index) ?: continue
+                val asset = StockAsset.fromId(item.optString("asset")) ?: continue
+                val target = item.optDouble("target", 0.0)
+                val placedAt = item.optLong("placedAt", 0L)
+                if (target <= 0.0 || placedAt <= 0L) continue
+                alerts += PriceAlert(
+                    id = item.optLong("id", placedAt),
+                    assetId = asset.id,
+                    targetPrice = target,
+                    above = item.optBoolean("above", true),
+                    placedAt = placedAt,
+                )
+            }
+        }
+        val ipo = json.optJSONObject("ipo")?.let { item ->
+            val issuePrice = item.optDouble("issuePrice", 0.0)
+            val lotSize = item.optInt("lotSize", 100)
+            val lots = item.optInt("lots", 0)
+            val cost = item.optInt("cost", 0)
+            val dayIndex = item.optLong("day", 0L)
+            val listingDay = item.optLong("listingDay", 0L)
+            val listingTime = item.optLong("listingTime", 0L)
+            if (issuePrice <= 0.0 || lotSize <= 0 || lots <= 0 || cost <= 0) {
+                null
+            } else if (dayIndex <= 0L || listingDay <= dayIndex || listingTime <= 0L) {
+                null
+            } else {
+                IpoSubscription(
+                    code = item.optString("code").take(12),
+                    name = item.optString("name").take(24),
+                    issuePrice = issuePrice,
+                    lotSize = lotSize.coerceIn(1, 10_000),
+                    lots = lots.coerceIn(1, MAX_IPO_LOTS),
+                    cost = cost.coerceAtLeast(0),
+                    dayIndex = dayIndex,
+                    listingDay = listingDay,
+                    listingTime = listingTime,
+                )
+            }
+        }
+        val ipoHistory = ArrayList<IpoResult>()
+        val ipoHistoryArray = json.optJSONArray("ipoHistory")
+        if (ipoHistoryArray != null) {
+            for (index in 0 until ipoHistoryArray.length()) {
+                if (ipoHistory.size >= MAX_IPO_HISTORY) break
+                val item = ipoHistoryArray.optJSONObject(index) ?: continue
+                val issuePrice = item.optDouble("issuePrice", 0.0)
+                val lots = item.optInt("lots", 0)
+                val cost = item.optInt("cost", 0)
+                val listingDay = item.optLong("listingDay", 0L)
+                if (issuePrice <= 0.0 || lots <= 0 || cost <= 0 || listingDay <= 0L) {
+                    continue
+                }
+                ipoHistory += IpoResult(
+                    code = item.optString("code").take(12),
+                    name = item.optString("name").take(24),
+                    issuePrice = issuePrice,
+                    lotSize = item.optInt("lotSize", 100).coerceIn(1, 10_000),
+                    lots = lots.coerceIn(1, MAX_IPO_LOTS),
+                    allocated = item.optInt("allocated", 0).coerceIn(0, lots),
+                    cost = cost,
+                    salePrice = item.optDouble("salePrice", 0.0).coerceAtLeast(0.0),
+                    proceeds = item.optInt("proceeds", 0).coerceAtLeast(0),
+                    dayIndex = item.optLong("day", 0L).coerceAtLeast(0L),
+                    listingDay = listingDay,
+                    listingTime = item.optLong("listingTime", 0L).coerceAtLeast(0L),
+                )
+            }
+        }
         val marginDebt = json.optInt("marginDebt", 0).coerceAtLeast(0)
         StockState(
             holdings = holdings,
@@ -426,6 +606,10 @@ internal fun decodeStockState(raw: String?): StockState {
             lastBetResult = lastBetResult,
             betWins = json.optInt("betWins", 0).coerceAtLeast(0),
             betLosses = json.optInt("betLosses", 0).coerceAtLeast(0),
+            betHistory = betHistory,
+            alerts = alerts,
+            ipo = ipo,
+            ipoHistory = ipoHistory,
         )
     }.getOrDefault(StockState())
 }
