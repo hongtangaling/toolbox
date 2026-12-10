@@ -1,10 +1,8 @@
 package com.al.jmsearcher.tools.entertainment.casino
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -54,22 +52,52 @@ private val REEL_CELL_HEIGHT = 38.dp
 
 /** 三个转轮依次停下：第一轮先停，第三轮最晚。 */
 private const val REEL_STAGGER_MS = 160L
-
-/** 转轮先匀速飞转一段，再减速、缓慢爬行到停。 */
-private const val SPIN_FAST_MS = 360
-private const val SPIN_FAST_STEP_MS = 70
-private const val SPIN_BRAKE_MS = 648
-private const val SPIN_BRAKE_STEP_MS = 126
-
-/** 匀速段走完的行程比例。刹车段初速与匀速段相同，衔接处不会顿一下。 */
-private const val FAST_TRAVEL_RATIO = 0.62f
+private const val SPIN_BASE_MS = 1500
+private const val SPIN_STEP_MS = 180
 
 /**
- * 刹车曲线：起手斜率约 2.9 倍均速，末段只剩约 0.17 倍均速。
+ * 转轮速度曲线的关键点（时间比例 → 相对速度）。
  *
- * 转轮在最后一段几乎是逐格爬行，能看清图案一格一格转过去再停住。
+ * 前四分之一满速飞转，随后依次降到中速、慢速，最后收尾停住；
+ * 后半程速度低，能清楚看到图案一格一格转过去。
  */
-private val SPIN_BRAKE_EASING = CubicBezierEasing(0f, 0f, 0.3f, 0.88f)
+private val slotSpeedStops = floatArrayOf(0f, 0.25f, 0.55f, 0.80f, 1f)
+private val slotSpeedRates = floatArrayOf(1.8f, 1.8f, 0.5f, 0.1f, 0f)
+
+/** 各速度关键点对应的累计行程。 */
+private val slotSpeedDistances = FloatArray(slotSpeedStops.size).also { distances ->
+    for (index in 1 until slotSpeedStops.size) {
+        val span = slotSpeedStops[index] - slotSpeedStops[index - 1]
+        distances[index] = distances[index - 1] +
+            span * (slotSpeedRates[index - 1] + slotSpeedRates[index]) / 2f
+    }
+}
+
+private val slotSpinDistance = slotSpeedDistances.last()
+
+/**
+ * 把分段线性的速度曲线积分成位移曲线。
+ *
+ * 速度在关键点连续，转轮先是满速，再明显减速、缓慢滚动，最后逐格爬行到位，
+ * 不会在某一帧突然定住。
+ */
+private val slotReelEasing = Easing { fraction -> slotReelProgress(fraction) }
+
+private fun slotReelProgress(fraction: Float): Float {
+    val progress = fraction.coerceIn(0f, 1f)
+    for (index in 1 until slotSpeedStops.size) {
+        if (progress <= slotSpeedStops[index]) {
+            val start = slotSpeedStops[index - 1]
+            val span = slotSpeedStops[index] - start
+            val section = if (span <= 0f) 0f else (progress - start) / span
+            val rateFrom = slotSpeedRates[index - 1]
+            val rateTo = slotSpeedRates[index]
+            val area = section * (rateFrom + (rateTo - rateFrom) * section / 2f)
+            return (slotSpeedDistances[index - 1] + span * area) / slotSpinDistance
+        }
+    }
+    return 1f
+}
 
 private fun slotSymbolColor(symbol: SlotSymbol): Color = when (symbol) {
     SlotSymbol.SEVEN -> Color(0xFFFF5C5C)
@@ -158,17 +186,12 @@ internal fun SlotScreen(
             val spins = positions.mapIndexed { index, position ->
                 launch {
                     delay(index * REEL_STAGGER_MS)
-                    val target = (nextStrips[index].lastIndex - 3).toFloat()
-                    val fastMs = SPIN_FAST_MS + index * SPIN_FAST_STEP_MS
-                    val brakeMs = SPIN_BRAKE_MS + index * SPIN_BRAKE_STEP_MS
                     position.animateTo(
-                        targetValue = target,
-                        animationSpec = keyframes {
-                            durationMillis = fastMs + brakeMs
-                            // 先匀速飞转，再平滑减速，最后几乎一格一格爬到位。
-                            target * FAST_TRAVEL_RATIO at fastMs using LinearEasing
-                            target at (fastMs + brakeMs) using SPIN_BRAKE_EASING
-                        },
+                        targetValue = (nextStrips[index].lastIndex - 3).toFloat(),
+                        animationSpec = tween(
+                            durationMillis = SPIN_BASE_MS + index * SPIN_STEP_MS,
+                            easing = slotReelEasing,
+                        ),
                     )
                 }
             }
