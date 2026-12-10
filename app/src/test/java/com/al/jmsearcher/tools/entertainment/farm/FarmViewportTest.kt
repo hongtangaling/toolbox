@@ -34,6 +34,18 @@ class FarmViewportTest {
     }
 
     @Test
+    fun `默认视角居中且不超出平移边界`() {
+        assertEquals(Offset.Zero, centeredViewOffset(1f, viewSize))
+
+        val centered = centeredViewOffset(2f, viewSize)
+        assertEquals(Offset(-500f, -250f), centered)
+        assertEquals(
+            centered,
+            clampViewOffset(centered, scale = 2f, viewSize = viewSize),
+        )
+    }
+
+    @Test
     fun `以手势中心缩放时焦点位置保持不变`() {
         val centroid = Offset(300f, 200f)
         val offset = Offset(-100f, -50f)

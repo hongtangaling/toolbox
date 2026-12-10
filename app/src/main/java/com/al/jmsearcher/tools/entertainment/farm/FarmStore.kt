@@ -67,6 +67,7 @@ internal fun encodeFarmState(state: FarmState): String {
         put("gridSize", state.gridSize)
         put("lastEventAt", state.lastEventAt)
         put("harvestBonusExpiresAt", state.harvestBonusExpiresAt)
+        put("autoReplant", state.autoReplant)
         put("plots", plots)
     }.toString()
 }
@@ -102,6 +103,7 @@ internal fun decodeFarmState(raw: String?): FarmState {
             lastEventAt = json.optLong("lastEventAt", 0L).coerceAtLeast(0L),
             harvestBonusExpiresAt =
                 json.optLong("harvestBonusExpiresAt", 0L).coerceAtLeast(0L),
+            autoReplant = json.optBoolean("autoReplant", false),
             plots = plots,
         )
     }.getOrDefault(FarmState())

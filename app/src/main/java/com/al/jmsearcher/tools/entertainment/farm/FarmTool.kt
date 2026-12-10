@@ -65,6 +65,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -102,6 +103,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.imageResource
@@ -126,7 +128,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 迷你农场：9 块地，播种、浇水、收获换金币。
+ * 迷你农场：从 9 块地起步，播种、浇水、收获换金币，并可持续开垦。
  *
  * 进度按真实时间推算并存进本地 DataStore，退出应用再回来作物仍在生长；
  * 所有数据只保存在本机，不联网、不申请权限。
@@ -248,10 +250,17 @@ object FarmTool : Tool {
                         val crop = plot.crop
                         val gained = crop?.let { latest.harvestPrice(it, now) } ?: 0
                         val bonus = if (latest.harvestBonusActive(now)) "，丰收祭加成" else ""
+                        val next = latest.harvest(index, now)
+                        val net = next.coins - latest.coins
+                        val replanted = next.plot(index).crop != null
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         commit(
-                            latest.harvest(index, now),
-                            "收获${crop?.displayName}，+$gained 金币$bonus",
+                            next,
+                            if (replanted) {
+                                "收获${crop?.displayName} +$gained$bonus，补种后净 +$net"
+                            } else {
+                                "收获${crop?.displayName}，+$gained 金币$bonus"
+                            },
                         )
                     }
 
@@ -319,14 +328,30 @@ object FarmTool : Tool {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         }
                         val gained = next.coins - current.coins
+                        val matureCount = current.plots.count { it.isMature(now) }
+                        val replanted = current.plots.indices.count { index ->
+                            current.plot(index).isMature(now) && next.plot(index).crop != null
+                        }
                         commit(
                             next,
-                            if (next == current) {
-                                "还没有成熟的作物"
-                            } else {
-                                "已收获全部成熟作物，+$gained 金币"
+                            when {
+                                next == current -> "还没有成熟的作物"
+                                replanted > 0 ->
+                                    "收获 $matureCount 块并补种，净 +$gained 金币"
+                                else -> "已收获全部成熟作物，+$gained 金币"
                             },
                             if (next == current) ToastKind.INFO else ToastKind.SUCCESS,
+                        )
+                    },
+                    onToggleReplant = { enabled ->
+                        commit(
+                            current.copy(autoReplant = enabled),
+                            if (enabled) {
+                                "已开启自动补种：收获后直接种回同种作物"
+                            } else {
+                                "已关闭自动补种"
+                            },
+                            ToastKind.INFO,
                         )
                     },
                     onExpand = {
@@ -432,6 +457,7 @@ private fun FarmContent(
     onPlantAll: () -> Unit,
     onWaterAll: () -> Unit,
     onHarvestAll: () -> Unit,
+    onToggleReplant: (Boolean) -> Unit,
     onExpand: () -> Unit,
     onTriggerEvent: () -> Unit,
     onReset: () -> Unit,
@@ -470,7 +496,12 @@ private fun FarmContent(
             onWaterAll = onWaterAll,
             onHarvestAll = onHarvestAll,
         )
+        ReplantToggle(
+            enabled = state.autoReplant,
+            onToggle = onToggleReplant,
+        )
         ExpansionPanel(state = state, onExpand = onExpand)
+        AchievementCard(state = state)
         OutlinedButton(
             onClick = onOpenStock,
             modifier = Modifier.fillMaxWidth(),
@@ -490,6 +521,7 @@ private fun FarmContent(
         Text(
             text = "作物按真实时间生长，离开页面后仍在继续。" +
                 "点击地块操作：空地播种，生长中浇水，成熟（金色边框）后收获。" +
+                "开启「收获后自动补种」可以收完立刻种回同种作物；" +
                 "每两小时可以抽一次农场事件，及时雨、丰收祭和旅行商人轮番出现。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -763,7 +795,7 @@ private fun SeedChip(
     )
     Column(
         modifier = Modifier
-            .width(104.dp)
+            .width(124.dp)
             .alpha(if (affordable || selected) 1f else 0.6f)
             .clip(shape)
             .background(container)
@@ -802,6 +834,21 @@ private fun SeedChip(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
+                imageVector = Icons.Outlined.ShowChart,
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = "净赚 ${crop.netProfit}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
                 imageVector = Icons.Outlined.Schedule,
                 contentDescription = null,
                 modifier = Modifier.size(12.dp),
@@ -809,13 +856,21 @@ private fun SeedChip(
             )
             Spacer(Modifier.width(3.dp))
             Text(
-                text = "${formatGrowthTime(crop.growMillis)}成熟",
+                text = "${formatGrowthTime(crop.growMillis)}·" +
+                    "${formatHourlyProfit(crop.profitPerHour)}/时",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 10.sp,
                 maxLines = 1,
             )
         }
     }
+}
+
+/** 每小时净收益保留一位小数，例如 21.7。 */
+private fun formatHourlyProfit(value: Float): String {
+    val tenths = (value * 10f).roundToInt()
+    return "${tenths / 10}.${tenths % 10}"
 }
 
 @Composable
@@ -848,6 +903,14 @@ private fun IsometricFarm(
     val maxScale = baseScale * MAX_FARM_VIEW_SCALE
     var viewScale by remember(state.gridSize) { mutableFloatStateOf(baseScale) }
     var viewOffset by remember(state.gridSize) { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(Size.Zero) }
+
+    // 开垦或首次进入时把默认视角对准农场中心；大农场放大后不会只看到左上角。
+    LaunchedEffect(state.gridSize, viewportSize) {
+        if (viewportSize.width > 0f && viewportSize.height > 0f) {
+            viewOffset = centeredViewOffset(viewScale, viewportSize)
+        }
+    }
 
     val boardTop = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
     val boardMid = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.05f)
@@ -879,6 +942,9 @@ private fun IsometricFarm(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .onSizeChanged { size ->
+                    viewportSize = Size(size.width.toFloat(), size.height.toFloat())
+                }
                 .semantics {
                     contentDescription = farmContentDescription(state, now)
                     customActions = state.plots.mapIndexed { index, plot ->
@@ -1109,6 +1175,20 @@ internal fun zoomViewOffset(
     if (oldScale <= 0f) return offset
     val ratio = newScale / oldScale
     return centroid - (centroid - offset) * ratio + pan
+}
+
+/**
+ * 放大查看时的居中偏移：让缩放后的画布中心与视口中心重合。
+ *
+ * 1× 时返回 [Offset.Zero]；开垦导致默认缩放变化时，玩家会直接看到农场中央，
+ * 而不是只看到左上角。新土地分布在整圈外沿，缩回 1× 即可纵览全图。
+ */
+internal fun centeredViewOffset(scale: Float, viewSize: Size): Offset {
+    val safeScale = scale.coerceAtLeast(1f)
+    return Offset(
+        x = viewSize.width * (1f - safeScale) / 2f,
+        y = viewSize.height * (1f - safeScale) / 2f,
+    )
 }
 
 /**
@@ -1521,6 +1601,69 @@ private fun ActionRow(
 }
 
 @Composable
+private fun ReplantToggle(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme.primary.copy(
+                            alpha = if (enabled) 0.16f else 0.08f,
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Grass,
+                    contentDescription = null,
+                    tint = if (enabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "收获后自动补种",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = if (enabled) {
+                        "收获收入先扣种子钱，原地重新生长"
+                    } else {
+                        "收完立刻种回同种作物，适合挂机"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ExpansionPanel(
     state: FarmState,
     onExpand: () -> Unit,
@@ -1621,6 +1764,193 @@ private fun ExpansionPanel(
                             MaterialTheme.colorScheme.tertiary
                         },
                     )
+                }
+            }
+        }
+    }
+}
+
+/** 一项农场成就：只由存档里已有的收获次数和农场尺寸推导，不额外写存档。 */
+private data class FarmMilestone(
+    val title: String,
+    val description: String,
+    val current: Int,
+    val target: Int,
+    val progressLabel: String,
+) {
+    val progress: Float
+        get() = if (target <= 0) {
+            1f
+        } else {
+            (current.toFloat() / target).coerceIn(0f, 1f)
+        }
+
+    val done: Boolean get() = current >= target
+}
+
+private fun farmMilestones(state: FarmState): List<FarmMilestone> {
+    fun harvestMilestone(title: String, target: Int): FarmMilestone {
+        val shown = state.harvests.coerceAtMost(target)
+        return FarmMilestone(
+            title = title,
+            description = "累计收获 $target 次",
+            current = state.harvests,
+            target = target,
+            progressLabel = "$shown/$target 次",
+        )
+    }
+
+    fun landMilestone(title: String, targetSize: Int): FarmMilestone {
+        val start = FarmState.MIN_GRID_SIZE
+        return FarmMilestone(
+            title = title,
+            description = "农场扩到 $targetSize×$targetSize",
+            current = state.gridSize - start,
+            target = targetSize - start,
+            progressLabel = "当前 ${state.gridSize}×${state.gridSize}",
+        )
+    }
+
+    return listOf(
+        harvestMilestone("第一桶金", 1),
+        harvestMilestone("熟练农夫", 50),
+        harvestMilestone("丰收达人", 200),
+        harvestMilestone("四季守望", 1000),
+        landMilestone("小有田地", 4),
+        landMilestone("十亩良田", 10),
+        landMilestone("庄园主", 20),
+        landMilestone("全图开垦", FarmState.MAX_GRID_SIZE),
+    )
+}
+
+@Composable
+private fun AchievementCard(state: FarmState) {
+    val milestones = farmMilestones(state)
+    val doneCount = milestones.count { it.done }
+    val next = milestones.firstOrNull { !it.done }
+    var expanded by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(GOLD_COLOR.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EmojiEvents,
+                        contentDescription = null,
+                        tint = GOLD_COLOR,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "农场成就 $doneCount/${milestones.size}",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = next?.let { "下一个：${it.title} · ${it.progressLabel}" }
+                            ?: "全部成就已达成",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (expanded) "收起" else "查看",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { next?.progress ?: 1f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(50)),
+                color = GOLD_COLOR,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            )
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    milestones.forEach { milestone ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (milestone.done) {
+                                            GOLD_COLOR.copy(alpha = 0.20f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (milestone.done) "✓" else "·",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (milestone.done) {
+                                        GOLD_COLOR
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = milestone.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (milestone.done) {
+                                        FontWeight.SemiBold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                )
+                                Text(
+                                    text = milestone.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (milestone.done) "已达成" else milestone.progressLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (milestone.done) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

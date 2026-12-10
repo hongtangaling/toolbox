@@ -89,6 +89,34 @@ class FarmModelsTest {
     }
 
     @Test
+    fun `开启自动补种后收获会原地种回同种作物`() {
+        val harvestedAt = start + grow
+        val state = FarmState(autoReplant = true)
+            .plant(0, turnip, start)
+            .harvest(0, harvestedAt)
+        assertEquals(40 + turnip.sellPrice - turnip.seedCost, state.coins)
+        assertEquals(1, state.harvests)
+        assertEquals(turnip, state.plot(0).crop)
+        assertEquals(harvestedAt, state.plot(0).plantedAt)
+        assertFalse(state.plot(0).watered)
+    }
+
+    @Test
+    fun `自动补种只处理刚刚收获的地块`() {
+        val state = FarmState(coins = 50, autoReplant = true)
+            .plant(0, turnip, start)
+            .plant(1, turnip, start + grow / 2)
+            .harvestAll(start + grow)
+        assertEquals(turnip, state.plot(0).crop)
+        assertEquals(start + grow, state.plot(0).plantedAt)
+        // 1 号还没成熟，不会被收获，也不会被补种逻辑改写。
+        assertEquals(turnip, state.plot(1).crop)
+        assertEquals(start + grow / 2, state.plot(1).plantedAt)
+        assertEquals(50 - 20 + turnip.sellPrice - turnip.seedCost, state.coins)
+        assertEquals(1, state.harvests)
+    }
+
+    @Test
     fun `未成熟不能收获`() {
         val state = planted()
         assertEquals(state, state.harvest(0, start + grow / 2))
@@ -122,7 +150,7 @@ class FarmModelsTest {
 
     @Test
     fun `存档编码解码保持一致`() {
-        val state = FarmState(coins = 321, harvests = 7)
+        val state = FarmState(coins = 321, harvests = 7, autoReplant = true)
             .plant(0, CropType.TOMATO, start)
             .plant(4, CropType.CORN, start + 5_000L)
             .water(0, start + 10_000L)
@@ -220,6 +248,22 @@ class FarmModelsTest {
         assertEquals(3, legacy.gridSize)
         assertEquals(9, legacy.plots.size)
         assertEquals(120, legacy.coins)
+        assertFalse(legacy.autoReplant)
+    }
+
+    @Test
+    fun `作物净收益与每小时收益按售价和生长时间计算`() {
+        CropType.entries.forEach { crop ->
+            assertEquals(crop.sellPrice - crop.seedCost, crop.netProfit)
+            assertEquals(
+                crop.netProfit / (crop.growMillis / 3_600_000f),
+                crop.profitPerHour,
+                0.001f,
+            )
+        }
+        assertEquals(26, turnip.netProfit)
+        assertEquals(26f, turnip.profitPerHour, 0.001f)
+        assertEquals(68.888f, CropType.SUNFLOWER.profitPerHour, 0.01f)
     }
 
     @Test

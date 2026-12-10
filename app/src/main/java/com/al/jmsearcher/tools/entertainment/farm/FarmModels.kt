@@ -147,6 +147,13 @@ internal enum class CropType(
     /** 成熟时的立绘，也用作种子选择条上的图标。 */
     val matureFrame: Int get() = frames.last()
 
+    /** 收一块地净赚多少金币（售价减种子成本）。 */
+    val netProfit: Int get() = sellPrice - seedCost
+
+    /** 平均每小时净赚多少金币，用来比较不同作物的挂机效率。 */
+    val profitPerHour: Float
+        get() = netProfit / (growMillis.toFloat() / 3_600_000f)
+
     companion object {
         fun fromId(id: String?): CropType? = entries.firstOrNull { it.id == id }
     }
@@ -213,6 +220,8 @@ internal data class FarmState(
     val lastEventAt: Long = 0L,
     /** 丰收祭增益的结束时间；0 或早于当前时间表示没有增益。 */
     val harvestBonusExpiresAt: Long = 0L,
+    /** 收获后是否立刻花种子钱补种同一种作物；默认关闭，旧存档按关闭读取。 */
+    val autoReplant: Boolean = false,
 ) {
 
     val isFullyExpanded: Boolean get() = gridSize >= MAX_GRID_SIZE
@@ -243,16 +252,27 @@ internal data class FarmState(
         return copy(plots = updated)
     }
 
-    /** 收获：只对成熟作物生效，卖出后金币入账并清空地块。 */
+    /**
+     * 收获：只对成熟作物生效，卖出后金币入账。
+     *
+     * 开启 [autoReplant] 时，会从这笔收入里扣掉同种作物的种子钱，原地重新种下，
+     * 实现「收获并补种」；金币仍不够时地块留空，不会出现负资产。
+     */
     fun harvest(index: Int, now: Long): FarmState {
         if (index !in plots.indices) return this
         val plot = plots[index]
         val crop = plot.crop ?: return this
         if (!plot.isMature(now)) return this
+        var earned = harvestPrice(crop, now)
+        var nextPlot = FarmPlot()
+        if (autoReplant && coins + earned >= crop.seedCost) {
+            earned -= crop.seedCost
+            nextPlot = FarmPlot(crop = crop, plantedAt = now)
+        }
         val updated = plots.toMutableList()
-        updated[index] = FarmPlot()
+        updated[index] = nextPlot
         return copy(
-            coins = coins + harvestPrice(crop, now),
+            coins = coins + earned,
             harvests = harvests + 1,
             plots = updated,
         )
