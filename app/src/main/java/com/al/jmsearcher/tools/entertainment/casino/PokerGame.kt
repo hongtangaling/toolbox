@@ -72,7 +72,7 @@ internal fun PokerScreen(
     fun deal() {
         if (stake !in 1..coins || busy) return
         val next = dealThreeCard(stake, Random.Default)
-        onCashDelta(-stake)
+        // 金币在弃牌或跟注结算时一次入账，这样一局只产生一条流水。
         round = next
         shownPlayer = 0
         shownDealer = 0
@@ -101,16 +101,17 @@ internal fun PokerScreen(
         val snapshot = round ?: return
         if (busy || snapshot.status != ThreeCardStatus.DECISION) return
         // 弃牌不摊庄家的牌，只损失底注。
+        onCashDelta(-snapshot.ante)
         round = foldThreeCard(snapshot)
     }
 
     fun follow() {
         val snapshot = round ?: return
         if (busy || snapshot.status != ThreeCardStatus.DECISION) return
-        if (coins < snapshot.ante) return
-        onCashDelta(-snapshot.ante)
+        // 底注此时还没扣，跟注后要连同底注一起结算。
+        if (coins < snapshot.ante * 2) return
         val next = playThreeCard(snapshot)
-        onCashDelta(next.payout)
+        onCashDelta(next.net)
         round = next
         busy = true
         scope.launch {
@@ -196,7 +197,8 @@ internal fun PokerScreen(
                     }
                     Button(
                         onClick = ::follow,
-                        enabled = coins >= current.ante,
+                        // 底注还没扣，跟注要连同底注一起结算。
+                        enabled = coins >= current.ante * 2,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("跟注 ${current.ante}")

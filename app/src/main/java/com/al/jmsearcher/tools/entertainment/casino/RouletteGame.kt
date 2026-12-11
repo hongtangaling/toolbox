@@ -70,7 +70,10 @@ private val RouletteSpinEasing = CubicBezierEasing(0.16f, 0.68f, 0.12f, 1f)
 @Composable
 internal fun RouletteScreen(
     coins: Int,
-    onCashDelta: (Int) -> Unit,
+    /** 历史开奖号码，按时间从旧到新，用来画珠盘路。 */
+    history: List<Int>,
+    /** 传入本局净额与开奖号码，号码用来记进珠盘路。 */
+    onCashDelta: (Int, Int) -> Unit,
 ) {
     var stake by remember { mutableIntStateOf(initialCasinoStake(coins)) }
     var bets by remember { mutableStateOf<List<RouletteEntry>>(emptyList()) }
@@ -95,7 +98,7 @@ internal fun RouletteScreen(
         val random = Random.Default
         val result = spinRoulette(bets, random)
         // 立即结算金币，动画只是展示；中途离开也不会少算。
-        onCashDelta(result.net)
+        onCashDelta(result.net, result.number)
         round = null
         spinning = true
 
@@ -154,16 +157,29 @@ internal fun RouletteScreen(
         // 只保留盘面本身，把纵向空间尽量留给下面的投注表。
         pinnedContent = {
             FeltPanel {
-                Box(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RouletteWheel(
-                        wheelAngle = wheelAngle,
-                        ballAngle = ballAngle,
-                        ballDrop = ballDrop,
-                        resultNumber = if (spinning) null else round?.number,
-                        modifier = Modifier.size(136.dp),
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RouletteWheel(
+                            wheelAngle = wheelAngle,
+                            ballAngle = ballAngle,
+                            ballDrop = ballDrop,
+                            resultNumber = if (spinning) null else round?.number,
+                            modifier = Modifier.size(136.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    // 珠盘路摆在盘面右侧：它有高度但没有额外占位，投注表才不用每局滚一遍。
+                    BeadRoad(
+                        numbers = history,
+                        columns = 4,
+                        compact = true,
+                        modifier = Modifier.width(116.dp),
                     )
                 }
             }

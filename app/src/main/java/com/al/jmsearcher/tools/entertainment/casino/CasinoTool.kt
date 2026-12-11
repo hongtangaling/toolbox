@@ -83,31 +83,49 @@ object CasinoTool : Tool {
     override fun Content(modifier: Modifier, navigator: ToolNavigator) {
         val context = LocalContext.current
         val farmStore = remember(context) { FarmStore(context) }
+        val ledgerStore = remember(context) { CasinoLedgerStore(context) }
         val scope = rememberCoroutineScope()
         val cashMutex = remember { Mutex() }
         var coins by remember { mutableStateOf<Int?>(null) }
+        var ledger by remember { mutableStateOf<List<LedgerEntry>>(emptyList()) }
         var selectedGame by remember { mutableStateOf<CasinoGame?>(null) }
         var sessionNet by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(Unit) {
             coins = farmStore.load().coins
+            ledger = ledgerStore.load()
         }
 
         /**
          * 先乐观更新界面，再按最新农场存档落盘，避免覆盖作物生长进度。
-         * 所有玩法都通过这一个入口结算，金币不会被重复扣加。
+         * 所有玩法都通过这一个入口结算，金币不会被重复扣加，一局也只产生一条流水。
          */
-        fun applyCashDelta(delta: Int) {
+        fun applyCashDelta(source: LedgerSource, delta: Int, detail: String? = null) {
             if (delta == 0) return
             val current = coins ?: return
-            coins = (current + delta).coerceAtLeast(0)
-            sessionNet += delta
+            val next = (current + delta).coerceAtLeast(0)
+            // 余额被夹到 0 时，实际输掉的比传入的少，账本按真实变动记。
+            val applied = next - current
+            if (applied == 0) return
+            coins = next
+            sessionNet += applied
+            val nextLedger = (
+                ledger + LedgerEntry(
+                    timeMillis = System.currentTimeMillis(),
+                    source = source,
+                    net = applied,
+                    balanceAfter = next,
+                    detail = detail,
+                )
+                ).takeLast(LEDGER_CAPACITY)
+            ledger = nextLedger
             scope.launch {
                 cashMutex.withLock {
                     val farm = farmStore.load()
-                    val next = (farm.coins + delta).coerceAtLeast(0)
-                    farmStore.save(farm.copy(coins = next))
-                    coins = next
+                    val saved = (farm.coins + delta).coerceAtLeast(0)
+                    farmStore.save(farm.copy(coins = saved))
+                    coins = saved
+                    ledgerStore.save(nextLedger)
                 }
             }
         }
@@ -143,6 +161,7 @@ object CasinoTool : Tool {
                     CasinoHub(
                         coins = available,
                         sessionNet = sessionNet,
+                        ledger = ledger,
                         onOpenGame = { selectedGame = it },
                         onOpenFarm = { navigator.openTool("farm") },
                     )
@@ -150,6 +169,7 @@ object CasinoTool : Tool {
                     CasinoGameHost(
                         game = game,
                         coins = available,
+                        rouletteNumbers = remember(ledger) { rouletteHistory(ledger) },
                         onCashDelta = ::applyCashDelta,
                     )
                 }
@@ -162,30 +182,40 @@ private enum class CasinoGame(
     val title: String,
     val subtitle: String,
     val icon: ImageVector,
+    val source: LedgerSource,
 ) {
-    BACCARAT("百家乐", "押庄、闲或和，两张牌比点数", Icons.Outlined.Casino),
-    BLACKJACK("21 点", "要牌、停牌、加倍，别超过 21", Icons.Outlined.Style),
-    ROULETTE("轮盘", "红黑、单双、大小或单个数字", Icons.Outlined.DonutLarge),
-    SICBO("骰宝", "三颗骰子猜大小、豹子和单点", Icons.Outlined.Grain),
-    PAI_GAO("牌九", "闲庄各两张，比牌型与点数", Icons.Outlined.GridView),
-    POKER("三张牌扑克", "对庄家三张牌，弃牌或跟注", Icons.Outlined.FilterVintage),
-    SLOT("老虎机", "拉杆转动三个转轮凑图案", Icons.Outlined.SportsEsports),
+    BACCARAT("百家乐", "押庄、闲或和，两张牌比点数", Icons.Outlined.Casino, LedgerSource.BACCARAT),
+    BLACKJACK("21 点", "要牌、停牌、加倍，别超过 21", Icons.Outlined.Style, LedgerSource.BLACKJACK),
+    ROULETTE("轮盘", "红黑、单双、大小或单个数字", Icons.Outlined.DonutLarge, LedgerSource.ROULETTE),
+    SICBO("骰宝", "三颗骰子猜大小、豹子和单点", Icons.Outlined.Grain, LedgerSource.SICBO),
+    PAI_GAO("牌九", "闲庄各两张，比牌型与点数", Icons.Outlined.GridView, LedgerSource.PAI_GAO),
+    POKER("三张牌扑克", "对庄家三张牌，弃牌或跟注", Icons.Outlined.FilterVintage, LedgerSource.POKER),
+    SLOT("老虎机", "拉杆转动三个转轮凑图案", Icons.Outlined.SportsEsports, LedgerSource.SLOT),
 }
 
 @Composable
 private fun CasinoGameHost(
     game: CasinoGame,
     coins: Int,
-    onCashDelta: (Int) -> Unit,
+    rouletteNumbers: List<Int>,
+    onCashDelta: (LedgerSource, Int, String?) -> Unit,
 ) {
+    // 轮盘把开奖号码一并记下，珠盘路才能跨会话恢复。
+    if (game == CasinoGame.ROULETTE) {
+        RouletteScreen(coins, rouletteNumbers) { net, number ->
+            onCashDelta(LedgerSource.ROULETTE, net, number.toString())
+        }
+        return
+    }
+    val report: (Int) -> Unit = { onCashDelta(game.source, it, null) }
     when (game) {
-        CasinoGame.BACCARAT -> BaccaratScreen(coins, onCashDelta)
-        CasinoGame.BLACKJACK -> BlackjackScreen(coins, onCashDelta)
-        CasinoGame.ROULETTE -> RouletteScreen(coins, onCashDelta)
-        CasinoGame.SICBO -> SicBoScreen(coins, onCashDelta)
-        CasinoGame.PAI_GAO -> PaiGaoScreen(coins, onCashDelta)
-        CasinoGame.POKER -> PokerScreen(coins, onCashDelta)
-        CasinoGame.SLOT -> SlotScreen(coins, onCashDelta)
+        CasinoGame.BACCARAT -> BaccaratScreen(coins, report)
+        CasinoGame.BLACKJACK -> BlackjackScreen(coins, report)
+        CasinoGame.SICBO -> SicBoScreen(coins, report)
+        CasinoGame.PAI_GAO -> PaiGaoScreen(coins, report)
+        CasinoGame.POKER -> PokerScreen(coins, report)
+        CasinoGame.SLOT -> SlotScreen(coins, report)
+        CasinoGame.ROULETTE -> Unit
     }
 }
 
@@ -193,9 +223,15 @@ private fun CasinoGameHost(
 private fun CasinoHub(
     coins: Int,
     sessionNet: Int,
+    ledger: List<LedgerEntry>,
     onOpenGame: (CasinoGame) -> Unit,
     onOpenFarm: () -> Unit,
 ) {
+    val today = remember(ledger) { todayNet(ledger, System.currentTimeMillis()) }
+    val rounds = remember(ledger) { todayRounds(ledger, System.currentTimeMillis()) }
+    val stats = remember(ledger) { summarizeLedger(ledger) }
+    val series = remember(ledger) { balanceSeries(ledger) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -237,7 +273,7 @@ private fun CasinoHub(
                             color = Color.White,
                         )
                         Text(
-                            text = "7 种桌面游戏，全部使用农场金币",
+                            text = "7 种桌面游戏 · 农场金币",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.65f),
                         )
@@ -246,21 +282,38 @@ private fun CasinoHub(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (sessionNet >= 0) "本次娱乐 +$sessionNet" else "本次娱乐 $sessionNet",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = when {
+                            rounds == 0 -> "今天还没开过局"
+                            today > 0 -> "今日 ${signedCoins(today)}"
+                            today < 0 -> "今日 ${signedCoins(today)}"
+                            else -> "今日不输不赢"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = when {
-                            sessionNet > 0 -> CasinoColors.Win
-                            sessionNet < 0 -> CasinoColors.Lose
-                            else -> Color.White.copy(alpha = 0.65f)
+                            today > 0 -> CasinoColors.Win
+                            today < 0 -> CasinoColors.Lose
+                            else -> Color.White.copy(alpha = 0.75f)
                         },
                     )
+                    if (rounds > 0) {
+                        Text(
+                            text = "  ·  $rounds 局",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.6f),
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        text = "金币输光就回农场种一轮",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.55f),
-                    )
+                    // 本次与今日相同时只留一个，省得两行同样的数字打架。
+                    if (sessionNet != 0 && sessionNet != today) {
+                        Text(
+                            text = "本次 ${signedCoins(sessionNet)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.55f),
+                        )
+                    }
                 }
+                CoinSparkline(series)
             }
         }
 
@@ -312,6 +365,27 @@ private fun CasinoHub(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    val stat = stats[game.source]
+                    if (stat != null && stat.rounds > 0) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "${stat.rounds} 局 · ${(stat.winRate * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = signedCoins(stat.net),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when {
+                                    stat.net > 0 -> CasinoColors.Win
+                                    stat.net < 0 -> CasinoColors.Lose
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
                     }
                     Icon(
                         imageVector = Icons.Outlined.ChevronRight,
