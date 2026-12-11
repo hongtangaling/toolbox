@@ -51,18 +51,18 @@ private val REEL_WIDTH = 78.dp
 private val REEL_CELL_HEIGHT = 38.dp
 
 /** 三个转轮依次停下：第一轮先停，第三轮最晚。 */
-private const val REEL_STAGGER_MS = 160L
-private const val SPIN_BASE_MS = 1500
-private const val SPIN_STEP_MS = 180
+private const val REEL_STAGGER_MS = 220L
+private const val SPIN_BASE_MS = 2500
+private const val SPIN_STEP_MS = 220
 
 /**
  * 转轮速度曲线的关键点（时间比例 → 相对速度）。
  *
- * 前四分之一满速飞转，随后依次降到中速、慢速，最后收尾停住；
- * 后半程速度低，能清楚看到图案一格一格转过去。
+ * 开头短暂满速，随后依次降到中速、慢速，后半程一直缓慢滚动，
+ * 最后几百毫秒几乎是逐格爬进中奖线。
  */
-private val slotSpeedStops = floatArrayOf(0f, 0.25f, 0.55f, 0.80f, 1f)
-private val slotSpeedRates = floatArrayOf(1.8f, 1.8f, 0.5f, 0.1f, 0f)
+private val slotSpeedStops = floatArrayOf(0f, 0.22f, 0.50f, 0.75f, 1f)
+private val slotSpeedRates = floatArrayOf(1.3f, 1.3f, 0.4f, 0.1f, 0f)
 
 /** 各速度关键点对应的累计行程。 */
 private val slotSpeedDistances = FloatArray(slotSpeedStops.size).also { distances ->
