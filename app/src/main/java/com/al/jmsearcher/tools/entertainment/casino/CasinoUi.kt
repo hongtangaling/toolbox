@@ -192,6 +192,13 @@ internal fun CasinoBetSelector(
     onStake: (Int) -> Unit,
     /** 结算动画期间锁定下注，避免中途改注。 */
     enabled: Boolean = true,
+    /**
+     * 可选的注额档位，默认按余额推导。
+     *
+     * 多注玩法（轮盘）要传只含「押得下」的档位：它按剩余可押金额给，
+     * 否则押到剩 4900 时最小档 5000 押不进去，整张桌子全灰。
+     */
+    presets: List<Int> = casinoStakePresets(coins),
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
@@ -203,7 +210,7 @@ internal fun CasinoBetSelector(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            casinoStakePresets(coins).forEach { option ->
+            presets.forEach { option ->
                 FilterChip(
                     selected = stake == option,
                     onClick = { onStake(option) },
@@ -212,14 +219,15 @@ internal fun CasinoBetSelector(
                 )
             }
             FilterChip(
-                selected = coins > 0 && stake == coins,
+                // 剩余金额本身就是一个档位时，别让「全押」和那个档位同时亮着。
+                selected = coins > 0 && stake == coins && coins !in presets,
                 onClick = { onStake(coins) },
                 enabled = enabled && coins > 0,
                 label = { Text("全押") },
             )
         }
-        val entryStake = casinoStakePresets(coins).first()
-        if (coins < entryStake) {
+        val entryStake = presets.firstOrNull() ?: 0
+        if (entryStake > 0 && coins < entryStake) {
             Text(
                 text = "余额不足 $entryStake，本局只能全押；输光就回农场种一轮。",
                 style = MaterialTheme.typography.labelSmall,

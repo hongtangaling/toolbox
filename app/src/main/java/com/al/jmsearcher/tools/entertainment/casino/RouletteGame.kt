@@ -37,6 +37,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -59,6 +60,30 @@ private const val ROULETTE_SPIN_MS = 3200
 
 /** 先快后慢的转动曲线，模拟真实轮盘被拨动后的减速。 */
 private val RouletteSpinEasing = CubicBezierEasing(0.16f, 0.68f, 0.12f, 1f)
+
+/** 注单上的一行：单号只写号码，其余写投注位名称。 */
+private fun RouletteEntry.betLabel(): String =
+    if (bet == RouletteBet.STRAIGHT) "$straightNumber" else bet.label
+
+/**
+ * 轮盘的注额档位：只留剩余可押金额装得下的。
+ *
+ * 轮盘能连押多注，档位必须跟着「剩余可押」收窄。否则押到剩 4900 时，
+ * 最小档 5000 押不进格子，整张桌子全灰，只剩清空重来一条路。
+ * 一档都装不下时，把剩余金额本身当唯一档位，让这一注还能押出去。
+ *
+ * [current] 是当前注额：赢钱升档后它可能不在任何档位里，此时把它插回去，
+ * 否则一排 chip 一个都不亮，看不出自己押的是多少。
+ */
+internal fun rouletteStakePresets(coins: Int, remaining: Int, current: Int = 0): List<Int> {
+    val affordable = casinoStakePresets(coins).filter { it <= remaining }
+    val base = if (affordable.isEmpty() && remaining > 0) listOf(remaining) else affordable
+    return if (current in 1..remaining && current !in base) {
+        (listOf(current) + base).sorted()
+    } else {
+        base
+    }
+}
 
 /**
  * 欧洲轮盘：0–36 单零，按真实桌面布局下注，可以同时押多个位置。
@@ -86,7 +111,17 @@ internal fun RouletteScreen(
     val scope = rememberCoroutineScope()
 
     val totalStake = rouletteTotalStake(bets)
-    val canAddBet = !spinning && stake in 1..coins && totalStake + stake <= coins
+    // 还能押多少：多注玩法里注额档位要按「剩余可押」算，不然押到剩下 4900 时
+    // 最小档 5000 押不进去，整张桌子全灰，只能清空重来。
+    val remaining = (coins - totalStake).coerceAtLeast(0)
+    val canAddBet = !spinning && stake in 1..remaining
+
+    // 档位只留押得下的；一档都留不下时，用剩余金额当唯一的档。
+    // 当前注额也必须出现在档位里，否则赢了钱升档后四个 chip 一个都不亮，
+    // 看不出自己现在押的是多少。
+    val presets = remember(coins, remaining, stake) {
+        rouletteStakePresets(coins, remaining, stake)
+    }
 
     fun place(bet: RouletteBet, number: Int) {
         if (!canAddBet) return
@@ -187,6 +222,19 @@ internal fun RouletteScreen(
             }
         },
         bottomContent = {
+            // 押不进这一注的原因放在按钮上方：它只影响底部，不会把投注表顶得上下跳。
+            if (!spinning && bets.isNotEmpty() && stake > remaining) {
+                Text(
+                    text = if (remaining <= 0) {
+                        "本局已押满 $totalStake，点「清空」重来"
+                    } else {
+                        "只剩 $remaining，押不下 $stake 的注：下面选小一点，或点「清空」"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CasinoColors.Lose,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             // 总注额放进按钮，省下一行高度留给投注表。
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -264,18 +312,36 @@ internal fun RouletteScreen(
             )
         }
 
+        // 桌子能横向滑动，押在视野外的注只看得到总数，看不出押的是什么。
+        // 这一行常驻占位（没注时留空），押第一注时表格才不会往下跳。
+        Text(
+            text = bets.joinToString("  ·  ") {
+                "${it.betLabel()}×${shortChipAmount(it.stake)}"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            minLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
         RouletteBettingTable(
             bets = bets,
             enabled = canAddBet,
             winning = if (spinning) emptyList() else round?.winningEntries.orEmpty(),
             onPlace = ::place,
+            dimmed = !spinning && !canAddBet,
         )
 
         CasinoBetSelector(
-            coins = coins,
+            // 多注玩法按「剩余可押」给档位：押进一注后档位立刻跟着收窄，
+            // 不会出现「档位都点得亮、格子却押不进去」。
+            coins = remaining,
             stake = stake,
             onStake = { stake = it },
             enabled = !spinning,
+            presets = presets,
         )
 
         RuleNote(

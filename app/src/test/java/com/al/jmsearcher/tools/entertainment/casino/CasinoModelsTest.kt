@@ -465,4 +465,43 @@ class CasinoModelsTest {
         assertEquals(1, doubled.activeHand)
         assertTrue(doubled.hands[0].doubled)
     }
+
+    @Test
+    fun `轮盘档位只留剩余金额押得下的`() {
+        // 余额 19900 的档位是 5000/10000/20000，20000 一注就押不下。
+        assertEquals(listOf(5_000, 10_000), rouletteStakePresets(19_900, 19_900))
+        // 押掉 15000 后剩 4900：档位降到 4900，还能继续下注。
+        assertEquals(listOf(4_900), rouletteStakePresets(19_900, 4_900))
+        // 押满了就没有档位可选。
+        assertTrue(rouletteStakePresets(19_900, 0).isEmpty())
+    }
+
+    @Test
+    fun `轮盘档位在低余额时用余额本身兜底`() {
+        // 余额 3000 连最小档 5000 都不够，档位直接给 3000，而不是留一堆点不亮的。
+        assertEquals(listOf(3_000), rouletteStakePresets(3_000, 3_000))
+        assertEquals(listOf(800), rouletteStakePresets(3_000, 800))
+    }
+
+    @Test
+    fun `轮盘档位随余额层级变化`() {
+        // 余额 50 万时档位是 10000/50000/100000，只剩 80000 就压掉 100000。
+        assertEquals(listOf(10_000, 50_000), rouletteStakePresets(500_000, 80_000))
+    }
+
+    @Test
+    fun `轮盘当前注额不在档位里时补回去`() {
+        // 赢了钱升到 10K/50K/100K 一档，但手上还押着 4900：得让它有个亮着的 chip。
+        assertEquals(
+            listOf(4_900, 10_000, 50_000, 100_000),
+            rouletteStakePresets(549_800, 529_900, 4_900),
+        )
+        // 已经在档位里就不要重复插入。
+        assertEquals(
+            listOf(10_000, 50_000, 100_000),
+            rouletteStakePresets(549_800, 529_900, 50_000),
+        )
+        // 押不下的当前注额不补——补了就是个点不亮的 chip。
+        assertTrue(rouletteStakePresets(19_900, 4_900, 10_000) == listOf(4_900))
+    }
 }

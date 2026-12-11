@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -76,6 +77,8 @@ internal fun RouletteBettingTable(
     enabled: Boolean,
     winning: List<RouletteEntry>,
     onPlace: (RouletteBet, Int) -> Unit,
+    /** 押不下这一注时整桌轻微压暗，比「点了没反应」更容易看懂；压得太狠会像桌子坏了。 */
+    dimmed: Boolean = false,
 ) {
     fun stakeOf(bet: RouletteBet, number: Int = 0): Int =
         bets.firstOrNull { it.bet == bet && it.straightNumber == number }?.stake ?: 0
@@ -94,6 +97,7 @@ internal fun RouletteBettingTable(
         Box(
             modifier = Modifier
                 .padding(8.dp)
+                .alpha(if (dimmed) 0.72f else 1f)
                 // 桌子比屏幕宽，左右边缘淡出一点，让人知道号码还没到头。
                 .drawWithContent {
                     drawContent()
