@@ -17,6 +17,26 @@
         android:name="android.hardware.microphone"
         android:required="false" />
 
+    <!-- BLE 蓝牙调试器：扫描周边低功耗蓝牙设备并读写 GATT -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <!-- Android 11 及以下扫描 BLE 时系统强制要求定位权限（本工具不读取位置） -->
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
+    <!-- Android 12 起改用「附近的设备」权限；neverForLocation 声明不用于推断位置 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature
+        android:name="android.hardware.bluetooth_le"
+        android:required="false" />
+
     <!-- 局域网唤醒：组播扫描（SSDP/mDNS）与读取当前网络广播地址 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />

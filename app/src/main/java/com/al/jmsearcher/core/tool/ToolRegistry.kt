@@ -4,6 +4,7 @@ import com.al.jmsearcher.tools.codec.Base64Tool
 import com.al.jmsearcher.tools.codec.UrlCodecTool
 import com.al.jmsearcher.tools.database.mysql.MySqlBrowserTool
 import com.al.jmsearcher.tools.developer.JsonFormatterTool
+import com.al.jmsearcher.tools.device.ble.BleDebuggerTool
 import com.al.jmsearcher.tools.device.noise.NoiseMeterTool
 import com.al.jmsearcher.tools.device.remote.RemoteControlTool
 import com.al.jmsearcher.tools.device.sensors.SensorDashboardTool
@@ -63,6 +64,7 @@ object ToolRegistry {
         RemoteControlTool,
         SensorDashboardTool,
         NoiseMeterTool,
+        BleDebuggerTool,
         // 娱乐
         TarotTool,
         FireworksTool,
