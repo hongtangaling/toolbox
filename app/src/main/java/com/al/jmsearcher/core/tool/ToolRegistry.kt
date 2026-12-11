@@ -3,6 +3,7 @@ package com.al.jmsearcher.core.tool
 import com.al.jmsearcher.tools.codec.Base64Tool
 import com.al.jmsearcher.tools.codec.UrlCodecTool
 import com.al.jmsearcher.tools.database.mysql.MySqlBrowserTool
+import com.al.jmsearcher.tools.developer.HashTool
 import com.al.jmsearcher.tools.developer.JsonFormatterTool
 import com.al.jmsearcher.tools.device.ble.BleDebuggerTool
 import com.al.jmsearcher.tools.device.noise.NoiseMeterTool
@@ -28,6 +29,7 @@ import com.al.jmsearcher.tools.server.sftp.SftpBrowserTool
 import com.al.jmsearcher.tools.server.ssh.SshTerminalTool
 import com.al.jmsearcher.tools.simulate.probability.ProbabilitySimulatorTool
 import com.al.jmsearcher.tools.text.TextCounterTool
+import com.al.jmsearcher.tools.time.TimeTool
 
 /**
  * 工具注册表 —— 整个工具箱唯一的注册入口。
@@ -48,9 +50,12 @@ object ToolRegistry {
         UrlCodecTool,
         // 开发
         JsonFormatterTool,
+        HashTool,
         MySqlBrowserTool,
         SshTerminalTool,
         SftpBrowserTool,
+        // 时间
+        TimeTool,
         // 网络
         MagnetPreviewTool,
         JmQueryTool,
