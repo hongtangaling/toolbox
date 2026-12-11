@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.Grain
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material.icons.outlined.FilterVintage
@@ -89,6 +90,7 @@ object CasinoTool : Tool {
         var coins by remember { mutableStateOf<Int?>(null) }
         var ledger by remember { mutableStateOf<List<LedgerEntry>>(emptyList()) }
         var selectedGame by remember { mutableStateOf<CasinoGame?>(null) }
+        var showStats by remember { mutableStateOf(false) }
         var sessionNet by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(Unit) {
@@ -130,12 +132,12 @@ object CasinoTool : Tool {
             }
         }
 
-        // 游戏内按返回先回大厅；大厅再按返回才退出工具。标题栏左上角与系统返回键保持一致。
-        ToolBackInterceptor(enabled = selectedGame != null) {
-            selectedGame = null
+        // 游戏内与战绩页按返回先回大厅；大厅再按返回才退出工具。标题栏左上角与系统返回键保持一致。
+        ToolBackInterceptor(enabled = selectedGame != null || showStats) {
+            if (selectedGame != null) selectedGame = null else showStats = false
         }
-        BackHandler(enabled = selectedGame != null) {
-            selectedGame = null
+        BackHandler(enabled = selectedGame != null || showStats) {
+            if (selectedGame != null) selectedGame = null else showStats = false
         }
 
         Box(
@@ -157,12 +159,15 @@ object CasinoTool : Tool {
                 }
             } else {
                 val game = selectedGame
-                if (game == null) {
+                if (showStats) {
+                    CasinoStatsScreen(entries = ledger, onBack = { showStats = false })
+                } else if (game == null) {
                     CasinoHub(
                         coins = available,
                         sessionNet = sessionNet,
                         ledger = ledger,
                         onOpenGame = { selectedGame = it },
+                        onOpenStats = { showStats = true },
                         onOpenFarm = { navigator.openTool("farm") },
                     )
                 } else {
@@ -225,6 +230,7 @@ private fun CasinoHub(
     sessionNet: Int,
     ledger: List<LedgerEntry>,
     onOpenGame: (CasinoGame) -> Unit,
+    onOpenStats: () -> Unit,
     onOpenFarm: () -> Unit,
 ) {
     val today = remember(ledger) { todayNet(ledger, System.currentTimeMillis()) }
@@ -317,6 +323,8 @@ private fun CasinoHub(
             }
         }
 
+        StatsEntryCard(ledger = ledger, onOpen = onOpenStats)
+
         OutlinedButton(
             onClick = onOpenFarm,
             modifier = Modifier.fillMaxWidth(),
@@ -406,5 +414,73 @@ private fun CasinoHub(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+/** 大厅里的战绩入口。右侧直接给出累计净额，不必进页面才看到手气如何。 */
+@Composable
+private fun StatsEntryCard(ledger: List<LedgerEntry>, onOpen: () -> Unit) {
+    val totals = remember(ledger) { totalsOf(ledger) }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, CasinoColors.Gold.copy(alpha = 0.2f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(CasinoColors.Gold.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Leaderboard,
+                    contentDescription = null,
+                    tint = CasinoColors.Gold,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "生涯战绩",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = if (totals.hasData) {
+                        "${totals.rounds} 局 · 胜率 ${(totals.winRate * 100).toInt()}%"
+                    } else {
+                        "胜率、玩法盈亏与近 7 天走势"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (totals.hasData) {
+                Text(
+                    text = signedCoins(totals.net),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = when {
+                        totals.net > 0 -> CasinoColors.Win
+                        totals.net < 0 -> CasinoColors.Lose
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Icon(
+                imageVector = Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

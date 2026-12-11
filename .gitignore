@@ -19,3 +19,5 @@ local.properties
 .DS_Store
 Thumbs.db
 *.hprof
+# WorkBuddy 本地项目记忆（含本机路径，不入库）
+.workbuddy/
