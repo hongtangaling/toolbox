@@ -240,6 +240,37 @@ fun dateSpan(
 internal fun dayIndex(millis: Long, zone: TimeZone): Long =
     Math.floorDiv(millis + zone.getOffset(millis), DAY_MILLIS)
 
+/* -------------------------------------------------------- 选择器（日期/时间） */
+
+/**
+ * 某天在 [zone] 的 00:00 对应的 UTC 毫秒。
+ *
+ * Material 的 `DatePickerState.selectedDateMillis` 用的是「所选日期的 UTC 零点」，
+ * 所以选日期时要先把本地日号换算成这个口径，回填时再换回来。
+ */
+fun dayStartUtcMillis(millis: Long, zone: TimeZone = TimeZone.getDefault()): Long =
+    dayIndex(millis, zone) * DAY_MILLIS
+
+/** DatePicker 返回的 UTC 零点 → `yyyy-MM-dd`。 */
+fun dateTextOfUtcMillis(utcMillis: Long): String =
+    format(utcMillis, "yyyy-MM-dd", TimeZone.getTimeZone("UTC"))
+
+/** 时刻在本机时区的日期部分 `yyyy-MM-dd`。 */
+fun datePartOf(millis: Long, zone: TimeZone = TimeZone.getDefault()): String =
+    format(millis, "yyyy-MM-dd", zone)
+
+/** 时刻在本机时区的时分 `HH:mm`。 */
+fun timePartOf(millis: Long, zone: TimeZone = TimeZone.getDefault()): String =
+    format(millis, "HH:mm", zone)
+
+/** 从 `HH:mm` 里取小时；取不到时用 [fallback]。 */
+fun hourOfTimeText(text: String, fallback: Int = 0): Int =
+    text.substringBefore(':').trim().toIntOrNull() ?: fallback
+
+/** 从 `HH:mm` 里取分钟；取不到时用 [fallback]。 */
+fun minuteOfTimeText(text: String, fallback: Int = 0): Int =
+    text.substringAfter(':', "").trim().toIntOrNull() ?: fallback
+
 /** 从 [fromMillis] 起连续 [dayCount] + 1 天里有多少个工作日（含首尾）。 */
 private fun countWeekdays(fromMillis: Long, dayCount: Long, zone: TimeZone): Long {
     if (dayCount > 36_525L) return -1

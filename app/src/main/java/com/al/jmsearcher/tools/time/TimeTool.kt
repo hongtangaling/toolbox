@@ -1,6 +1,7 @@
 package com.al.jmsearcher.tools.time
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,8 +13,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessTime
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -23,6 +30,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -117,7 +127,7 @@ object TimeTool : Tool {
 
 private enum class TimeMode(val label: String, val description: String) {
     TO_DATE("时间戳", "把时间戳换算成日期时间，同时给出 UTC 与 ISO 8601"),
-    TO_TIMESTAMP("日期", "把日期时间换算成秒与毫秒时间戳"),
+    TO_TIMESTAMP("日期", "把日期时间换算成秒与毫秒时间戳，点输入框右侧的日历直接选日期"),
     SPAN("相隔天数", "算两个日期隔了多少天，含首尾与工作日"),
 }
 
@@ -171,22 +181,49 @@ private fun TimestampToDate(now: Long, input: String, onInputChange: (String) ->
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DateToTimestamp(now: Long, input: String, onInputChange: (String) -> Unit) {
     val outcome = remember(input) { if (input.isBlank()) null else parseDateTime(input) }
+    val parsedMillis = outcome?.getOrNull()
+    var pickingDate by remember { mutableStateOf(false) }
+    var pickingTime by remember { mutableStateOf(false) }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
-            value = input,
-            onValueChange = onInputChange,
-            modifier = Modifier.weight(1f),
-            label = { Text("日期时间") },
-            placeholder = { Text("2026-12-11 16:41:59") },
-            singleLine = true,
-        )
-        Spacer(Modifier.width(10.dp))
-        OutlinedButton(onClick = { onInputChange(clockView(now).localDateTime) }) {
+    OutlinedTextField(
+        value = input,
+        onValueChange = onInputChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("日期时间") },
+        placeholder = { Text("2026-12-11 16:41:59") },
+        singleLine = true,
+        isError = outcome?.isFailure == true,
+        trailingIcon = {
+            IconButton(onClick = { pickingDate = true }) {
+                Icon(
+                    imageVector = Icons.Outlined.CalendarMonth,
+                    contentDescription = "从日历选日期",
+                )
+            }
+        },
+    )
+
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = { pickingTime = true }) {
+            Icon(
+                imageVector = Icons.Outlined.Schedule,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("选时间")
+        }
+        TextButton(onClick = { onInputChange(clockView(now).localDateTime) }) {
             Text("现在")
+        }
+        if (input.isNotEmpty()) {
+            TextButton(onClick = { onInputChange("") }) {
+                Text("清空")
+            }
         }
     }
 
@@ -208,13 +245,79 @@ private fun DateToTimestamp(now: Long, input: String, onInputChange: (String) ->
         )
     }
 
+    if (pickingDate) {
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = dayStartUtcMillis(parsedMillis ?: now),
+        )
+        DatePickerDialog(
+            onDismissRequest = { pickingDate = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        state.selectedDateMillis?.let { picked ->
+                            // 选日期只换日期，原来填过的时间保留
+                            val timePart = parsedMillis?.let { timePartOf(it) } ?: "00:00"
+                            onInputChange("${dateTextOfUtcMillis(picked)} $timePart")
+                        }
+                        pickingDate = false
+                    },
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickingDate = false }) { Text("取消") }
+            },
+        ) {
+            DatePicker(state = state)
+        }
+    }
+
+    if (pickingTime) {
+        val initialTime = remember { timePartOf(parsedMillis ?: System.currentTimeMillis()) }
+        val timeState = rememberTimePickerState(
+            initialHour = hourOfTimeText(initialTime),
+            initialMinute = minuteOfTimeText(initialTime),
+            is24Hour = true,
+        )
+        AlertDialog(
+            onDismissRequest = { pickingTime = false },
+            title = { Text("选择时间") },
+            text = {
+                // 表盘塞进 AlertDialog 会被压扁、内外两圈数字叠在一起，
+                // 这里用两个数字框，宽度不受对话框限制，精确到分钟也更省事。
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TimeInput(state = timeState)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val datePart = parsedMillis?.let { datePartOf(it) } ?: datePartOf(now)
+                        onInputChange("$datePart %02d:%02d".format(timeState.hour, timeState.minute))
+                        pickingTime = false
+                    },
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickingTime = false }) { Text("取消") }
+            },
+        )
+    }
+
     Text(
-        text = "可用写法：2026-12-11 16:41:59 / 2026-12-11 / 2026/12/11 16:41 / 2026年12月11日 / 2026-12-11T16:41:59+08:00 / …Z",
+        text = "也可以直接手打：2026-12-11 16:41:59 / 2026-12-11 / 2026/12/11 16:41 / 2026年12月11日 / 2026-12-11T16:41:59+08:00 / …Z",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SpanBetween(
     now: Long,
@@ -225,6 +328,7 @@ private fun SpanBetween(
 ) {
     val fromMillis = remember(from) { if (from.isBlank()) null else parseDateTime(from) }
     val toMillis = remember(to) { if (to.isBlank()) null else parseDateTime(to) }
+    var pickingTarget by remember { mutableStateOf<SpanTarget?>(null) }
 
     OutlinedTextField(
         value = from,
@@ -234,6 +338,14 @@ private fun SpanBetween(
         placeholder = { Text("2026-01-01") },
         singleLine = true,
         isError = fromMillis?.isFailure == true,
+        trailingIcon = {
+            IconButton(onClick = { pickingTarget = SpanTarget.FROM }) {
+                Icon(
+                    imageVector = Icons.Outlined.CalendarMonth,
+                    contentDescription = "从日历选起始日期",
+                )
+            }
+        },
     )
 
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -245,6 +357,14 @@ private fun SpanBetween(
             placeholder = { Text("2027-01-01") },
             singleLine = true,
             isError = toMillis?.isFailure == true,
+            trailingIcon = {
+                IconButton(onClick = { pickingTarget = SpanTarget.TO }) {
+                    Icon(
+                        imageVector = Icons.Outlined.CalendarMonth,
+                        contentDescription = "从日历选结束日期",
+                    )
+                }
+            },
         )
         Spacer(Modifier.width(10.dp))
         OutlinedButton(
@@ -310,7 +430,38 @@ private fun SpanBetween(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+
+    val target = pickingTarget
+    if (target != null) {
+        val source = if (target == SpanTarget.FROM) fromMillis?.getOrNull() else toMillis?.getOrNull()
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = dayStartUtcMillis(source ?: now),
+        )
+        DatePickerDialog(
+            onDismissRequest = { pickingTarget = null },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        state.selectedDateMillis?.let { picked ->
+                            val text = dateTextOfUtcMillis(picked)
+                            if (target == SpanTarget.FROM) onFromChange(text) else onToChange(text)
+                        }
+                        pickingTarget = null
+                    },
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickingTarget = null }) { Text("取消") }
+            },
+        ) {
+            DatePicker(state = state)
+        }
+    }
 }
+
+private enum class SpanTarget { FROM, TO }
 
 @Composable
 private fun ClockCard(view: ClockView, caption: String?) {

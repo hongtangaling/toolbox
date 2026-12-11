@@ -215,4 +215,42 @@ class TimeModelsTest {
         assertNotNull(parsed)
         assertNull(parseTimestamp("abc").getOrNull())
     }
+
+    /* -------------------------------------------------------- 选择器换算 */
+
+    @Test
+    fun dayStartIsPickersUtcMidnight() {
+        val millis = parseDateTime("2026-12-11 16:41:59", utc).getOrThrow()
+
+        // DatePicker 的 selectedDateMillis 是「所选日期的 UTC 零点」
+        assertEquals(parseDateTime("2026-12-11", utc).getOrThrow(), dayStartUtcMillis(millis, utc))
+        assertEquals("2026-12-11", dateTextOfUtcMillis(dayStartUtcMillis(millis, utc)))
+    }
+
+    @Test
+    fun dayStartHandlesZoneOffset() {
+        // 上海时间 12-11 08:00 仍是本地 12-11，不能因为 UTC 是 12-11 00:00 就错位
+        val millis = parseDateTime("2026-12-11 08:00:00", shanghai).getOrThrow()
+        val start = dayStartUtcMillis(millis, shanghai)
+
+        assertEquals("2026-12-11", dateTextOfUtcMillis(start))
+        assertEquals("2026-12-12", dateTextOfUtcMillis(dayStartUtcMillis(millis + 86_400_000L, shanghai)))
+    }
+
+    @Test
+    fun splitsDateAndTimeParts() {
+        val millis = parseDateTime("2026-12-11 07:05:59", shanghai).getOrThrow()
+
+        assertEquals("2026-12-11", datePartOf(millis, shanghai))
+        assertEquals("07:05", timePartOf(millis, shanghai))
+        assertEquals(7, hourOfTimeText(timePartOf(millis, shanghai)))
+        assertEquals(5, minuteOfTimeText(timePartOf(millis, shanghai)))
+    }
+
+    @Test
+    fun timeTextParsingFallsBack() {
+        assertEquals(12, hourOfTimeText("", fallback = 12))
+        assertEquals(30, minuteOfTimeText("abc", fallback = 30))
+        assertEquals(23, hourOfTimeText("23:59"))
+    }
 }
