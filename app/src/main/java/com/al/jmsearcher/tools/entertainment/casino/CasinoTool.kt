@@ -91,6 +91,7 @@ object CasinoTool : Tool {
         var ledger by remember { mutableStateOf<List<LedgerEntry>>(emptyList()) }
         var selectedGame by remember { mutableStateOf<CasinoGame?>(null) }
         var showStats by remember { mutableStateOf(false) }
+        var showHistory by remember { mutableStateOf(false) }
         var sessionNet by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(Unit) {
@@ -132,13 +133,18 @@ object CasinoTool : Tool {
             }
         }
 
-        // 游戏内与战绩页按返回先回大厅；大厅再按返回才退出工具。标题栏左上角与系统返回键保持一致。
-        ToolBackInterceptor(enabled = selectedGame != null || showStats) {
-            if (selectedGame != null) selectedGame = null else showStats = false
+        // 游戏页、战绩页、流水页按返回逐层退回大厅；大厅再按返回才退出工具。
+        // 标题栏左上角与系统返回键走同一套顺序。
+        val hasOverlay = selectedGame != null || showStats || showHistory
+        fun leaveOverlay() {
+            when {
+                showHistory -> showHistory = false
+                showStats -> showStats = false
+                selectedGame != null -> selectedGame = null
+            }
         }
-        BackHandler(enabled = selectedGame != null || showStats) {
-            if (selectedGame != null) selectedGame = null else showStats = false
-        }
+        ToolBackInterceptor(enabled = hasOverlay) { leaveOverlay() }
+        BackHandler(enabled = hasOverlay) { leaveOverlay() }
 
         Box(
             modifier = modifier
@@ -159,8 +165,14 @@ object CasinoTool : Tool {
                 }
             } else {
                 val game = selectedGame
-                if (showStats) {
-                    CasinoStatsScreen(entries = ledger, onBack = { showStats = false })
+                if (showHistory) {
+                    CasinoHistoryScreen(entries = ledger, onBack = { showHistory = false })
+                } else if (showStats) {
+                    CasinoStatsScreen(
+                        entries = ledger,
+                        onBack = { showStats = false },
+                        onOpenHistory = { showHistory = true },
+                    )
                 } else if (game == null) {
                     CasinoHub(
                         coins = available,

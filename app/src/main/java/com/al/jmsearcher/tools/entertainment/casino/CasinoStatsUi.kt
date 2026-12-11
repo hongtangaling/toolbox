@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,6 +51,7 @@ import kotlin.math.abs
 internal fun CasinoStatsScreen(
     entries: List<LedgerEntry>,
     onBack: () -> Unit,
+    onOpenHistory: () -> Unit,
 ) {
     val now = System.currentTimeMillis()
     val totals = remember(entries) { totalsOf(entries) }
@@ -76,6 +78,12 @@ internal fun CasinoStatsScreen(
             StreakCard(streaks)
             HighlightRow(best, worst, now)
             VerdictCard(verdict(entries))
+            OutlinedButton(
+                onClick = onOpenHistory,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("查看全部 ${entries.size} 条流水")
+            }
             RuleNote(
                 "说明：所有战绩都由本地随机模拟生成，只统计农场虚拟金币的进出，" +
                     "不含充值、提现或任何真实货币。",

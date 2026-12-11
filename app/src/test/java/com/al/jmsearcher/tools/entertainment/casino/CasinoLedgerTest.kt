@@ -268,6 +268,28 @@ class CasinoLedgerTest {
     }
 
     @Test
+    fun `流水按日期分组且日期从新到旧`() {
+        val now = System.currentTimeMillis()
+        val today = startOfDay(now)
+        val day = 24L * 60 * 60 * 1000
+        val rows = listOf(
+            entry(net = 100, time = today + 60_000),
+            entry(net = -50, time = today + 3_600_000),
+            entry(net = 300, time = today - day + 60_000),
+        )
+        val days = ledgerDays(rows)
+        assertEquals(2, days.size)
+        assertEquals(today, days[0].dayStart)
+        assertEquals(50, days[0].net)
+        assertEquals(2, days[0].rounds)
+        // 同一天里从晚到早，最新的一局排在最上面。
+        assertEquals(today + 3_600_000, days[0].entries[0].timeMillis)
+        assertEquals(today, days[1].dayStart + day)
+        assertEquals(300, days[1].net)
+        assertTrue(ledgerDays(emptyList()).isEmpty())
+    }
+
+    @Test
     fun `评语按净额给出不同说法`() {
         assertTrue(verdict(emptyList()).contains("还没开过局"))
         assertTrue(verdict(listOf(entry(net = 100))).contains("净赢"))

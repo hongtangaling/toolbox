@@ -183,6 +183,28 @@ internal fun todayRounds(entries: List<LedgerEntry>, nowMillis: Long): Int {
     return entries.count { it.timeMillis >= start }
 }
 
+/** 一天里的全部流水，用来画对账单。 */
+internal data class LedgerDay(
+    val dayStart: Long,
+    /** 当天流水，按时间从晚到早。 */
+    val entries: List<LedgerEntry>,
+    val net: Int,
+    val rounds: Int,
+)
+
+/** 把流水按本地日期分组，日期从新到旧，同一天里从晚到早。 */
+internal fun ledgerDays(entries: List<LedgerEntry>): List<LedgerDay> =
+    entries.groupBy { startOfDay(it.timeMillis) }
+        .map { (dayStart, rows) ->
+            LedgerDay(
+                dayStart = dayStart,
+                entries = rows.sortedByDescending { it.timeMillis },
+                net = rows.sumOf { it.net },
+                rounds = rows.size,
+            )
+        }
+        .sortedByDescending { it.dayStart }
+
 /** 某一天的战绩，用来画最近的日柱。 */
 internal data class DailyNet(val dayStart: Long, val net: Int, val rounds: Int)
 
