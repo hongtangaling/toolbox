@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Style
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.FilterVintage
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -60,7 +61,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * 金币娱乐场：用农场金币体验 7 种桌面游戏。
+ * 金币娱乐场：用农场金币体验 8 种桌面游戏。
  *
  * 所有结果都由本地随机数生成，不联网、不涉及真实货币，也没有任何充值、
  * 提现或兑换入口。金币余额直接读写农场存档，玩法本身不新增存档字段。
@@ -70,13 +71,13 @@ object CasinoTool : Tool {
     override val metadata = ToolMetadata(
         id = "casino",
         name = "金币娱乐场",
-        description = "用农场金币体验百家乐、21 点、轮盘、骰宝等 7 种桌面游戏",
+        description = "用农场金币体验百家乐、21 点、轮盘、骰宝、视频扑克等 8 种桌面游戏",
         category = ToolCategory.ENTERTAINMENT,
         icon = Icons.Outlined.Casino,
         keywords = listOf(
-            "casino", "baccarat", "blackjack", "roulette", "sicbo", "poker", "slot",
+            "casino", "baccarat", "blackjack", "roulette", "sicbo", "poker", "slot", "videopoker",
             "赌场", "娱乐场", "百家乐", "21点", "二十一点", "轮盘", "骰宝", "牌九",
-            "扑克", "老虎机", "金币", "娱乐",
+            "扑克", "老虎机", "视频扑克", "换牌", "金币", "娱乐",
         ),
     )
 
@@ -208,6 +209,12 @@ private enum class CasinoGame(
     PAI_GAO("牌九", "闲庄各两张，比牌型与点数", Icons.Outlined.GridView, LedgerSource.PAI_GAO),
     POKER("三张牌扑克", "对庄家三张牌，弃牌或跟注", Icons.Outlined.FilterVintage, LedgerSource.POKER),
     SLOT("老虎机", "拉杆转动三个转轮凑图案", Icons.Outlined.SportsEsports, LedgerSource.SLOT),
+    VIDEO_POKER(
+        "视频扑克",
+        "发五张牌，自己决定换哪几张",
+        Icons.Outlined.VideoLibrary,
+        LedgerSource.VIDEO_POKER,
+    ),
 }
 
 @Composable
@@ -232,6 +239,7 @@ private fun CasinoGameHost(
         CasinoGame.PAI_GAO -> PaiGaoScreen(coins, report)
         CasinoGame.POKER -> PokerScreen(coins, report)
         CasinoGame.SLOT -> SlotScreen(coins, report)
+        CasinoGame.VIDEO_POKER -> VideoPokerScreen(coins, report)
         CasinoGame.ROULETTE -> Unit
     }
 }
@@ -291,7 +299,7 @@ private fun CasinoHub(
                             color = Color.White,
                         )
                         Text(
-                            text = "7 种桌面游戏 · 农场金币",
+                            text = "8 种桌面游戏 · 农场金币",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.65f),
                         )

@@ -16,6 +16,7 @@ internal enum class LedgerSource(val label: String) {
     PAI_GAO("牌九"),
     POKER("三张牌扑克"),
     SLOT("老虎机"),
+    VIDEO_POKER("视频扑克"),
 }
 
 /**
