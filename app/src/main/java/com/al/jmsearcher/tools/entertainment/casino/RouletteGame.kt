@@ -90,6 +90,8 @@ internal fun RouletteScreen(
 
     fun place(bet: RouletteBet, number: Int) {
         if (!canAddBet) return
+        // 一碰桌面就是新一局：上一球的高亮和横幅留在桌上会让人以为新注也押中了。
+        round = null
         bets = addRouletteEntry(bets, bet, number, stake)
     }
 

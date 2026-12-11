@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,7 +26,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
@@ -34,11 +38,20 @@ import androidx.compose.ui.unit.sp
 
 /** 号码格：一列宽 44dp，正好能容下数字和一枚筹码。 */
 private val CELL_WIDTH = 44.dp
-private val CELL_HEIGHT = 40.dp
+/** 格高 48dp：一行数字加一枚筹码还不至于贴到边框上被裁。 */
+private val CELL_HEIGHT = 48.dp
 private val CELL_GAP = 3.dp
 private val ZERO_WIDTH = 32.dp
 private val COLUMN_BET_WIDTH = 44.dp
-private val CHIP_SIZE = 20.dp
+private val CHIP_SIZE = 24.dp
+
+/** 12 列号码的宽度；打注跨 4 列、外围注跨 2 列都按它换算。 */
+private val NUMBERS_WIDTH = CELL_WIDTH * 12 + CELL_GAP * 11
+/** 整张桌子：单零 + 号码区 + 右侧列注。 */
+private val TABLE_WIDTH = ZERO_WIDTH + CELL_GAP + NUMBERS_WIDTH + CELL_GAP + COLUMN_BET_WIDTH
+/** 打注与外围注从号码区左边缘起算，所以每行前面要留出单零那一格。 */
+private val DOZEN_WIDTH = CELL_WIDTH * 4 + CELL_GAP * 3
+private val EVEN_MONEY_WIDTH = CELL_WIDTH * 2 + CELL_GAP
 
 private val RedCell = Color(0xFF8E2C36)
 private val BlackCell = Color(0xFF1D2026)
@@ -50,7 +63,10 @@ private val OutsideCell = Color(0xFF102B22)
  *
  * 号码按欧洲轮盘的桌面顺序排成 12 列 3 排：上排 3、6…36，中排 2、5…35，
  * 下排 1、4…34；左侧单零横跨三排，右侧是三个列注，下方是打注与外围注。
- * 号码区可以横向滚动，外围注固定在屏幕宽度内。
+ *
+ * 整张桌子放在同一个横向滚动区里：打注每格跨 4 列、外围注每格跨 2 列，
+ * 与上面的号码列严格对齐。之前只有号码区会滚、外围注固定铺满屏宽，
+ * 滑到 19–36 时下方的「1–12」还停在原地，看着像是押在那几个号码上。
  *
  * 点一下就在该格压上一枚当前注额的筹码；同一格连续点按会叠加金额。
  */
@@ -67,111 +83,148 @@ internal fun RouletteBettingTable(
     fun won(bet: RouletteBet, number: Int = 0): Boolean =
         winning.any { it.bet == bet && it.straightNumber == number }
 
+    val scroll = rememberScrollState()
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = CasinoColors.Felt,
         border = BorderStroke(1.dp, CasinoColors.Gold.copy(alpha = 0.24f)),
     ) {
-        Column(
-            modifier = Modifier.padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(CELL_GAP),
+        Box(
+            modifier = Modifier
+                .padding(8.dp)
+                // 桌子比屏幕宽，左右边缘淡出一点，让人知道号码还没到头。
+                .drawWithContent {
+                    drawContent()
+                    if (scroll.maxValue > 0) {
+                        val edge = 14.dp.toPx()
+                        val ratio = scroll.value.toFloat() / scroll.maxValue
+                        if (ratio > 0.001f) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(CasinoColors.Felt, Color.Transparent),
+                                    startX = 0f,
+                                    endX = edge,
+                                ),
+                                size = Size(edge, size.height),
+                            )
+                        }
+                        if (ratio < 0.999f) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, CasinoColors.Felt),
+                                    startX = size.width - edge,
+                                    endX = size.width,
+                                ),
+                                topLeft = Offset(size.width - edge, 0f),
+                                size = Size(edge, size.height),
+                            )
+                        }
+                    }
+                },
         ) {
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(CELL_GAP),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scroll),
             ) {
-                RouletteCell(
-                    label = "0",
-                    amount = stakeOf(RouletteBet.STRAIGHT, 0),
-                    won = won(RouletteBet.STRAIGHT, 0),
-                    cellColor = GreenCell,
-                    enabled = enabled,
-                    onClick = { onPlace(RouletteBet.STRAIGHT, 0) },
-                    modifier = Modifier
-                        .width(ZERO_WIDTH)
-                        .height(CELL_HEIGHT * 3 + CELL_GAP * 2),
-                )
-                for (column in 0 until 12) {
-                    Column(verticalArrangement = Arrangement.spacedBy(CELL_GAP)) {
-                        for (row in 0..2) {
-                            val number = column * 3 + (3 - row)
+                Column(
+                    modifier = Modifier.width(TABLE_WIDTH),
+                    verticalArrangement = Arrangement.spacedBy(CELL_GAP),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(CELL_GAP)) {
+                        RouletteCell(
+                            label = "0",
+                            amount = stakeOf(RouletteBet.STRAIGHT, 0),
+                            won = won(RouletteBet.STRAIGHT, 0),
+                            cellColor = GreenCell,
+                            enabled = enabled,
+                            onClick = { onPlace(RouletteBet.STRAIGHT, 0) },
+                            modifier = Modifier
+                                .width(ZERO_WIDTH)
+                                .height(CELL_HEIGHT * 3 + CELL_GAP * 2),
+                        )
+                        for (column in 0 until 12) {
+                            Column(verticalArrangement = Arrangement.spacedBy(CELL_GAP)) {
+                                for (row in 0..2) {
+                                    val number = column * 3 + (3 - row)
+                                    RouletteCell(
+                                        label = "$number",
+                                        amount = stakeOf(RouletteBet.STRAIGHT, number),
+                                        won = won(RouletteBet.STRAIGHT, number),
+                                        cellColor = if (isRouletteRed(number)) RedCell else BlackCell,
+                                        enabled = enabled,
+                                        onClick = { onPlace(RouletteBet.STRAIGHT, number) },
+                                        modifier = Modifier.size(CELL_WIDTH, CELL_HEIGHT),
+                                    )
+                                }
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(CELL_GAP)) {
+                            listOf(
+                                RouletteBet.COLUMN_TOP,
+                                RouletteBet.COLUMN_MIDDLE,
+                                RouletteBet.COLUMN_BOTTOM,
+                            ).forEach { bet ->
+                                RouletteCell(
+                                    label = bet.label,
+                                    subLabel = "2:1",
+                                    amount = stakeOf(bet),
+                                    won = won(bet),
+                                    cellColor = OutsideCell,
+                                    enabled = enabled,
+                                    onClick = { onPlace(bet, 0) },
+                                    modifier = Modifier.size(COLUMN_BET_WIDTH, CELL_HEIGHT),
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(CELL_GAP)) {
+                        // 空出单零那一格，打注正好从 1 号列开始。
+                        Spacer(Modifier.width(ZERO_WIDTH))
+                        listOf(
+                            RouletteBet.DOZEN_1,
+                            RouletteBet.DOZEN_2,
+                            RouletteBet.DOZEN_3,
+                        ).forEach { bet ->
                             RouletteCell(
-                                label = "$number",
-                                amount = stakeOf(RouletteBet.STRAIGHT, number),
-                                won = won(RouletteBet.STRAIGHT, number),
-                                cellColor = if (isRouletteRed(number)) RedCell else BlackCell,
+                                label = bet.label,
+                                subLabel = "2:1",
+                                amount = stakeOf(bet),
+                                won = won(bet),
+                                cellColor = OutsideCell,
                                 enabled = enabled,
-                                onClick = { onPlace(RouletteBet.STRAIGHT, number) },
-                                modifier = Modifier.size(CELL_WIDTH, CELL_HEIGHT),
+                                onClick = { onPlace(bet, 0) },
+                                modifier = Modifier.size(DOZEN_WIDTH, CELL_HEIGHT),
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(CELL_GAP)) {
+                        Spacer(Modifier.width(ZERO_WIDTH))
+                        listOf(
+                            RouletteBet.LOW,
+                            RouletteBet.EVEN,
+                            RouletteBet.RED,
+                            RouletteBet.BLACK,
+                            RouletteBet.ODD,
+                            RouletteBet.HIGH,
+                        ).forEach { bet ->
+                            RouletteCell(
+                                label = bet.label,
+                                amount = stakeOf(bet),
+                                won = won(bet),
+                                cellColor = OutsideCell,
+                                enabled = enabled,
+                                onClick = { onPlace(bet, 0) },
+                                modifier = Modifier.size(EVEN_MONEY_WIDTH, CELL_HEIGHT),
                             )
                         }
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(CELL_GAP)) {
-                    listOf(
-                        RouletteBet.COLUMN_TOP,
-                        RouletteBet.COLUMN_MIDDLE,
-                        RouletteBet.COLUMN_BOTTOM,
-                    ).forEach { bet ->
-                        RouletteCell(
-                            label = bet.label,
-                            subLabel = "2:1",
-                            amount = stakeOf(bet),
-                            won = won(bet),
-                            cellColor = OutsideCell,
-                            enabled = enabled,
-                            onClick = { onPlace(bet, 0) },
-                            modifier = Modifier.size(COLUMN_BET_WIDTH, CELL_HEIGHT),
-                        )
-                    }
-                }
             }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(CELL_GAP)) {
-                listOf(
-                    RouletteBet.DOZEN_1,
-                    RouletteBet.DOZEN_2,
-                    RouletteBet.DOZEN_3,
-                ).forEach { bet ->
-                    RouletteCell(
-                        label = bet.label,
-                        subLabel = "2:1",
-                        amount = stakeOf(bet),
-                        won = won(bet),
-                        cellColor = OutsideCell,
-                        enabled = enabled,
-                        onClick = { onPlace(bet, 0) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(CELL_HEIGHT),
-                    )
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(CELL_GAP)) {
-                listOf(
-                    RouletteBet.LOW,
-                    RouletteBet.EVEN,
-                    RouletteBet.RED,
-                    RouletteBet.BLACK,
-                    RouletteBet.ODD,
-                    RouletteBet.HIGH,
-                ).forEach { bet ->
-                    RouletteCell(
-                        label = bet.label,
-                        amount = stakeOf(bet),
-                        won = won(bet),
-                        cellColor = OutsideCell,
-                        enabled = enabled,
-                        onClick = { onPlace(bet, 0) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(CELL_HEIGHT),
-                    )
-                }
-            }
-
         }
     }
 }
