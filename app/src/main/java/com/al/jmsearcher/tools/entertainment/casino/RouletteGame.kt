@@ -6,24 +6,17 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -33,8 +26,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -70,9 +61,10 @@ private const val ROULETTE_SPIN_MS = 3200
 private val RouletteSpinEasing = CubicBezierEasing(0.16f, 0.68f, 0.12f, 1f)
 
 /**
- * 欧洲轮盘：0–36 单零，支持单个数字、红黑、单双、大小。
+ * 欧洲轮盘：0–36 单零，按真实桌面布局下注，可以同时押多个位置。
  *
- * 单个数字命中按 35:1 赔付，其余外围绕按 1:1 赔付，开出 0 时外围全输。
+ * 单号 35:1，红黑/单双/大小 1:1，列注与打注 2:1，开出 0 时外围全输。
+ * 每次点按在格子上压一枚当前注额的筹码，同一格连点叠加金额；
  * 下注后轮盘与小球按相反方向旋转并减速，最终停在开奖号码格上。
  */
 @Composable
@@ -81,8 +73,7 @@ internal fun RouletteScreen(
     onCashDelta: (Int) -> Unit,
 ) {
     var stake by remember { mutableIntStateOf(initialCasinoStake(coins)) }
-    var bet by remember { mutableStateOf(RouletteBet.RED) }
-    var straightNumber by remember { mutableIntStateOf(17) }
+    var bets by remember { mutableStateOf<List<RouletteEntry>>(emptyList()) }
     var round by remember { mutableStateOf<RouletteRound?>(null) }
     var spinning by remember { mutableStateOf(false) }
     // 轮盘、小球世界角度与小球落袋进度；放在 Animatable 里由绘制阶段读取，避免每帧重组。
@@ -91,16 +82,76 @@ internal fun RouletteScreen(
     val ballDrop = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
 
+    val totalStake = rouletteTotalStake(bets)
+    val canAddBet = !spinning && stake in 1..coins && totalStake + stake <= coins
+
+    fun place(bet: RouletteBet, number: Int) {
+        if (!canAddBet) return
+        bets = addRouletteEntry(bets, bet, number, stake)
+    }
+
+    fun spin() {
+        if (spinning || bets.isEmpty() || totalStake > coins) return
+        val random = Random.Default
+        val result = spinRoulette(bets, random)
+        // 立即结算金币，动画只是展示；中途离开也不会少算。
+        onCashDelta(result.net)
+        round = null
+        spinning = true
+
+        // 先决定轮盘的最终角度，再让小球反向追上开奖格。
+        val targetWheel = wheelAngle.value + 1080f + random.nextFloat() * 300f
+        val pocketAngle = -90f +
+            ROULETTE_WHEEL_ORDER.indexOf(result.number) * ROULETTE_SECTOR +
+            targetWheel
+        var ballTravel = ballAngle.value - pocketAngle
+        ballTravel = ((ballTravel % 360f) + 360f) % 360f + 1080f
+        val targetBall = ballAngle.value - ballTravel
+
+        scope.launch {
+            try {
+                coroutineScope {
+                    launch {
+                        wheelAngle.animateTo(
+                            targetValue = targetWheel,
+                            animationSpec = tween(ROULETTE_SPIN_MS, easing = RouletteSpinEasing),
+                        )
+                    }
+                    launch {
+                        ballAngle.animateTo(
+                            targetValue = targetBall,
+                            animationSpec = tween(ROULETTE_SPIN_MS, easing = RouletteSpinEasing),
+                        )
+                    }
+                    launch {
+                        // 小球先回到外圈轨道，最后 640ms 再落进号码格。
+                        ballDrop.animateTo(0f, tween(220))
+                        delay(ROULETTE_SPIN_MS - 220L - 640L)
+                        ballDrop.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(640, easing = FastOutSlowInEasing),
+                        )
+                    }
+                }
+            } finally {
+                // 无论动画是否被打断都不能把页面锁死在「转动中」。
+                round = result
+                spinning = false
+            }
+        }
+    }
+
     CasinoGameLayout(
         title = "轮盘",
         // 号码区较长，把最新结果放进固定标题栏，滚到下注按钮时也能立刻看到。
         subtitle = when {
             spinning -> "小球转动中…"
             round != null -> "上一球 ${round?.number} · ${round?.colorLabel}"
-            else -> "0–36 单零轮盘，红黑、单双、大小或单号"
+            else -> "0–36 单零轮盘，可同时押多个位置"
         },
         coins = coins,
         // 盘面固定在上方，滚动下注区时也能完整看到小球转动和落点。
+        // 只保留盘面本身，把纵向空间尽量留给下面的投注表。
         pinnedContent = {
             FeltPanel {
                 Box(
@@ -112,105 +163,95 @@ internal fun RouletteScreen(
                         ballAngle = ballAngle,
                         ballDrop = ballDrop,
                         resultNumber = if (spinning) null else round?.number,
-                        modifier = Modifier.size(190.dp),
+                        modifier = Modifier.size(136.dp),
                     )
                 }
-                Row(
-                    // 固定高度，避免「转动中」与开奖数字之间切换时盘面上下跳动。
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
+            }
+        },
+        bottomContent = {
+            // 总注额放进按钮，省下一行高度留给投注表。
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = { if (!spinning) bets = emptyList() },
+                    enabled = bets.isNotEmpty() && !spinning,
                 ) {
-                    when {
-                        spinning -> Text(
-                            text = "小球转动中…",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = CasinoColors.Gold.copy(alpha = 0.85f),
-                        )
-                        round == null -> Text(
-                            text = "选好投注项和金额，转一次轮盘",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.6f),
-                        )
-                        else -> {
-                            Text(
-                                text = "${round?.number}",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = when {
-                                    round?.number == 0 -> CasinoColors.Gold
-                                    round?.number?.let(::isRouletteRed) == true -> CasinoColors.Lose
-                                    else -> Color.White
-                                },
-                            )
-                            Text(
-                                text = round?.colorLabel.orEmpty(),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = Color.White.copy(alpha = 0.8f),
-                            )
-                        }
-                    }
+                    Text("清空")
+                }
+                Spacer(Modifier.width(4.dp))
+                Button(
+                    onClick = ::spin,
+                    enabled = !spinning && bets.isNotEmpty() && totalStake <= coins,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        when {
+                            spinning -> "小球转动中…"
+                            bets.isEmpty() -> "先在投注区下注"
+                            totalStake > coins -> "余额不足，清掉几注"
+                            else -> "转轮盘 · 共 $totalStake 金币"
+                        },
+                    )
                 }
             }
         },
     ) {
-        round?.let { result ->
-            CasinoResultBanner(
-                title = when {
-                    result.net > 0 -> "本局 +${result.net} 金币"
-                    result.net < 0 -> "本局 ${result.net} 金币"
-                    else -> "本局未中"
+        if (!spinning) {
+            round?.let { result ->
+                CasinoResultBanner(
+                    title = when {
+                        result.net > 0 -> "本局 +${result.net} 金币"
+                        result.net < 0 -> "本局 ${result.net} 金币"
+                        else -> "本局未中"
+                    },
+                    detail = result.resultText,
+                    tone = when {
+                        result.net > 0 -> CasinoColors.Win
+                        result.net < 0 -> CasinoColors.Lose
+                        else -> CasinoColors.Push
+                    },
+                )
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "投注区",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "BETTING LAYOUT",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                letterSpacing = 1.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (bets.isEmpty()) {
+                    "点格子下注"
+                } else {
+                    "$totalStake 金币 · ${bets.size} 注"
                 },
-                detail = result.resultText,
-                tone = when {
-                    result.net > 0 -> CasinoColors.Win
-                    result.net < 0 -> CasinoColors.Lose
-                    else -> CasinoColors.Push
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (bets.isEmpty()) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    CasinoColors.Gold
                 },
             )
         }
 
-        Text(
-            text = "单个数字（点选号码）",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        RouletteBettingTable(
+            bets = bets,
+            enabled = canAddBet,
+            winning = if (spinning) emptyList() else round?.winningEntries.orEmpty(),
+            onPlace = ::place,
         )
-        RouletteNumberTable(
-            selected = if (bet == RouletteBet.STRAIGHT) straightNumber else null,
-            enabled = !spinning,
-            onSelect = { number ->
-                bet = RouletteBet.STRAIGHT
-                straightNumber = number
-            },
-        )
-
-        Text(
-            text = "外围投注",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(
-                RouletteBet.RED,
-                RouletteBet.BLACK,
-                RouletteBet.ODD,
-                RouletteBet.EVEN,
-                RouletteBet.LOW,
-                RouletteBet.HIGH,
-            ).forEach { option ->
-                FilterChip(
-                    selected = bet == option,
-                    onClick = { bet = option },
-                    enabled = !spinning,
-                    label = { Text(option.label) },
-                )
-            }
-        }
 
         CasinoBetSelector(
             coins = coins,
@@ -219,73 +260,10 @@ internal fun RouletteScreen(
             enabled = !spinning,
         )
 
-        Button(
-            onClick = {
-                if (stake in 1..coins && !spinning) {
-                    val random = Random.Default
-                    val result = spinRoulette(bet, straightNumber, stake, random)
-                    // 立即结算金币，动画只是展示；中途离开也不会少算。
-                    onCashDelta(result.net)
-                    round = null
-                    spinning = true
-
-                    // 先决定轮盘的最终角度，再让小球反向追上开奖格。
-                    val targetWheel = wheelAngle.value + 1080f + random.nextFloat() * 300f
-                    val pocketAngle = -90f +
-                        ROULETTE_WHEEL_ORDER.indexOf(result.number) * ROULETTE_SECTOR +
-                        targetWheel
-                    var ballTravel = ballAngle.value - pocketAngle
-                    ballTravel = ((ballTravel % 360f) + 360f) % 360f + 1080f
-                    val targetBall = ballAngle.value - ballTravel
-
-                    scope.launch {
-                        try {
-                            coroutineScope {
-                                launch {
-                                    wheelAngle.animateTo(
-                                        targetValue = targetWheel,
-                                        animationSpec = tween(ROULETTE_SPIN_MS, easing = RouletteSpinEasing),
-                                    )
-                                }
-                                launch {
-                                    ballAngle.animateTo(
-                                        targetValue = targetBall,
-                                        animationSpec = tween(ROULETTE_SPIN_MS, easing = RouletteSpinEasing),
-                                    )
-                                }
-                                launch {
-                                    // 小球先回到外圈轨道，最后 640ms 再落进号码格。
-                                    ballDrop.animateTo(0f, tween(220))
-                                    delay(ROULETTE_SPIN_MS - 220L - 640L)
-                                    ballDrop.animateTo(
-                                        targetValue = 1f,
-                                        animationSpec = tween(640, easing = FastOutSlowInEasing),
-                                    )
-                                }
-                            }
-                        } finally {
-                            // 无论动画是否被打断都不能把页面锁死在「转动中」。
-                            round = result
-                            spinning = false
-                        }
-                    }
-                }
-            },
-            enabled = stake in 1..coins && !spinning,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                when {
-                    spinning -> "小球转动中…"
-                    stake !in 1..coins -> "金币不足，回农场收一轮"
-                    else -> "转轮盘 · $stake 金币"
-                },
-            )
-        }
-
         RuleNote(
-            "规则：单个数字 35:1；红/黑、单/双、小 1–18 / 大 19–36 均为 1:1；" +
-                "开出 0 时所有外围投注输。纯本地随机娱乐，不涉及真实资金。",
+            "规则：单号 35:1；红/黑、单/双、小 1–18 / 大 19–36 为 1:1；" +
+                "列注与打注 2:1；开出 0 时所有外围投注输。同一格可以反复追加，" +
+                "总注额不能超过余额。纯本地随机娱乐，不涉及真实资金。",
         )
     }
 }
@@ -474,85 +452,6 @@ private fun RouletteWheel(
             ),
             radius = ballSize,
             center = ballCenter,
-        )
-    }
-}
-
-@Composable
-private fun RouletteNumberTable(
-    selected: Int?,
-    enabled: Boolean,
-    onSelect: (Int) -> Unit,
-) {
-    Column(
-        modifier = Modifier.alpha(if (enabled) 1f else 0.55f),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RouletteNumberCell(
-                number = 0,
-                selected = selected == 0,
-                enabled = enabled,
-                onSelect = onSelect,
-                modifier = Modifier.width(48.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "0 · 绿色，开出后外围投注全输",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        (1..36).chunked(6).forEach { numbers ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                numbers.forEach { number ->
-                    RouletteNumberCell(
-                        number = number,
-                        selected = selected == number,
-                        enabled = enabled,
-                        onSelect = onSelect,
-                        modifier = Modifier.width(48.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RouletteNumberCell(
-    number: Int,
-    selected: Boolean,
-    enabled: Boolean,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val background = when {
-        number == 0 -> CasinoColors.Gold.copy(alpha = 0.18f)
-        isRouletteRed(number) -> Color(0xFF8E2C36)
-        else -> Color(0xFF1D2026)
-    }
-    Box(
-        modifier = modifier
-            .height(42.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(background)
-            .border(
-                width = if (selected) 2.dp else 1.dp,
-                color = if (selected) CasinoColors.Gold else Color.White.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(7.dp),
-            )
-            .clickable(enabled = enabled) { onSelect(number) },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "$number",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = when {
-                selected || number == 0 -> CasinoColors.Gold
-                else -> Color.White
-            },
         )
     }
 }

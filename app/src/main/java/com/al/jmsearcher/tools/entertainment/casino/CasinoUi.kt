@@ -614,7 +614,7 @@ internal fun CasinoChipStack(amount: Int) {
     }
 }
 
-private fun shortChipAmount(amount: Int): String = when {
+internal fun shortChipAmount(amount: Int): String = when {
     amount >= 1_000_000 -> "${amount / 1_000_000}M"
     amount >= 10_000 -> "${amount / 1_000}K"
     else -> "$amount"

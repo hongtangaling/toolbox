@@ -173,37 +173,104 @@ internal fun playBaccarat(
     )
 }
 
-/** 轮盘投注类型。 */
+/** 轮盘投注类型。[STRAIGHT] 押单个号码，列注与打注按 2:1 赔付。 */
 internal enum class RouletteBet(val label: String) {
     STRAIGHT("单个数字"),
     RED("红"),
     BLACK("黑"),
     ODD("单"),
     EVEN("双"),
-    LOW("小 1–18"),
-    HIGH("大 19–36"),
+    LOW("1–18"),
+    HIGH("19–36"),
+    COLUMN_TOP("上列"),
+    COLUMN_MIDDLE("中列"),
+    COLUMN_BOTTOM("下列"),
+    DOZEN_1("1–12"),
+    DOZEN_2("13–24"),
+    DOZEN_3("25–36"),
+}
+
+/** 投注表上的一笔注；同一位置重复下注会合并金额。 */
+internal data class RouletteEntry(
+    val bet: RouletteBet,
+    /** 仅 [RouletteBet.STRAIGHT] 使用。 */
+    val straightNumber: Int = 0,
+    val stake: Int,
+)
+
+internal fun rouletteTotalStake(entries: List<RouletteEntry>): Int =
+    entries.sumOf { it.stake }
+
+/** 在投注表上再加一笔；相同位置累加金额，其余情况追加到最后。 */
+internal fun addRouletteEntry(
+    entries: List<RouletteEntry>,
+    bet: RouletteBet,
+    straightNumber: Int,
+    stake: Int,
+): List<RouletteEntry> {
+    if (stake <= 0) return entries
+    val index = entries.indexOfFirst {
+        it.bet == bet && it.straightNumber == straightNumber
+    }
+    if (index < 0) return entries + RouletteEntry(bet, straightNumber, stake)
+    return entries.toMutableList().also { list ->
+        list[index] = list[index].copy(stake = list[index].stake + stake)
+    }
+}
+
+private fun rouletteEntryWins(entry: RouletteEntry, number: Int): Boolean =
+    when (entry.bet) {
+        RouletteBet.STRAIGHT -> number == entry.straightNumber
+        RouletteBet.RED -> isRouletteRed(number)
+        RouletteBet.BLACK -> number != 0 && !isRouletteRed(number)
+        RouletteBet.ODD -> number != 0 && number % 2 == 1
+        RouletteBet.EVEN -> number != 0 && number % 2 == 0
+        RouletteBet.LOW -> number in 1..18
+        RouletteBet.HIGH -> number in 19..36
+        // 号码表按上、中、下三排排列：上排 3 的倍数，中排除以 3 余 2，下排余 1。
+        RouletteBet.COLUMN_TOP -> number in 1..36 && number % 3 == 0
+        RouletteBet.COLUMN_MIDDLE -> number in 1..36 && number % 3 == 2
+        RouletteBet.COLUMN_BOTTOM -> number in 1..36 && number % 3 == 1
+        RouletteBet.DOZEN_1 -> number in 1..12
+        RouletteBet.DOZEN_2 -> number in 13..24
+        RouletteBet.DOZEN_3 -> number in 25..36
+    }
+
+private fun rouletteEntryPayout(entry: RouletteEntry, number: Int): Int = when {
+    !rouletteEntryWins(entry, number) -> 0
+    entry.bet == RouletteBet.STRAIGHT -> entry.stake * 36
+    entry.bet.isEvenMoney() -> entry.stake * 2
+    else -> entry.stake * 3
+}
+
+private fun RouletteBet.isEvenMoney(): Boolean = when (this) {
+    RouletteBet.RED, RouletteBet.BLACK, RouletteBet.ODD,
+    RouletteBet.EVEN, RouletteBet.LOW, RouletteBet.HIGH,
+    -> true
+    else -> false
 }
 
 internal data class RouletteRound(
     val number: Int,
-    val bet: RouletteBet,
-    /** 仅 [RouletteBet.STRAIGHT] 使用。 */
-    val straightNumber: Int,
-    val stake: Int,
+    val entries: List<RouletteEntry>,
     val payout: Int,
 ) {
-    val net: Int get() = payout - stake
+    val totalStake: Int get() = rouletteTotalStake(entries)
+    val net: Int get() = payout - totalStake
     val colorLabel: String
         get() = when {
             number == 0 -> "绿"
             number in ROULETTE_RED_NUMBERS -> "红"
             else -> "黑"
         }
+    val winningEntries: List<RouletteEntry> get() = entries.filter {
+        rouletteEntryWins(it, number)
+    }
     val resultText: String
         get() = when {
-            payout <= 0 -> "开出 $number $colorLabel，本局未中"
-            bet == RouletteBet.STRAIGHT -> "开出 $number $colorLabel，单号命中 35 倍"
-            else -> "开出 $number $colorLabel，${bet.label}命中"
+            payout <= 0 -> "开出 $number $colorLabel，${entries.size} 注全未中"
+            winningEntries.size == entries.size -> "开出 $number $colorLabel，全部命中"
+            else -> "开出 $number $colorLabel，${winningEntries.size}/${entries.size} 注命中"
         }
 }
 
@@ -213,38 +280,35 @@ private val ROULETTE_RED_NUMBERS = setOf(
 
 internal fun isRouletteRed(number: Int): Boolean = number in ROULETTE_RED_NUMBERS
 
-/** 转一次欧洲轮盘（0–36 单零），并按投注类型结算。 */
+/**
+ * 转一次欧洲轮盘（0–36 单零），按投注表逐注结算。
+ *
+ * 单号 35:1，红黑/单双/大小 1:1，列注与打注 2:1；开出 0 时外围投注全输。
+ */
+internal fun spinRoulette(
+    entries: List<RouletteEntry>,
+    random: Random = Random.Default,
+    forcedNumber: Int? = null,
+): RouletteRound {
+    require(entries.isNotEmpty()) { "至少需要一笔下注" }
+    require(entries.all { it.stake > 0 }) { "下注金额必须大于 0" }
+    val number = forcedNumber?.also { require(it in 0..36) } ?: random.nextInt(37)
+    val payout = entries.sumOf { rouletteEntryPayout(it, number) }
+    return RouletteRound(number = number, entries = entries, payout = payout)
+}
+
+/** 单注下注的便捷入口，等价于往投注表放一笔。 */
 internal fun spinRoulette(
     bet: RouletteBet,
     straightNumber: Int,
     stake: Int,
     random: Random = Random.Default,
     forcedNumber: Int? = null,
-): RouletteRound {
-    require(stake > 0) { "下注金额必须大于 0" }
-    val number = forcedNumber?.also { require(it in 0..36) } ?: random.nextInt(37)
-    val won = when (bet) {
-        RouletteBet.STRAIGHT -> number == straightNumber
-        RouletteBet.RED -> number in ROULETTE_RED_NUMBERS
-        RouletteBet.BLACK -> number != 0 && number !in ROULETTE_RED_NUMBERS
-        RouletteBet.ODD -> number != 0 && number % 2 == 1
-        RouletteBet.EVEN -> number != 0 && number % 2 == 0
-        RouletteBet.LOW -> number in 1..18
-        RouletteBet.HIGH -> number in 19..36
-    }
-    val payout = when {
-        !won -> 0
-        bet == RouletteBet.STRAIGHT -> stake * 36
-        else -> stake * 2
-    }
-    return RouletteRound(
-        number = number,
-        bet = bet,
-        straightNumber = straightNumber,
-        stake = stake,
-        payout = payout,
-    )
-}
+): RouletteRound = spinRoulette(
+    entries = listOf(RouletteEntry(bet, straightNumber, stake)),
+    random = random,
+    forcedNumber = forcedNumber,
+)
 
 /** 骰宝投注类型。 */
 internal enum class SicBoBet(val label: String) {
@@ -620,22 +684,65 @@ internal enum class SlotSymbol(
     CHERRY("🍒", 5, 10),
     LEMON("柠", 6, 8),
     STAR("★", 8, 6),
+
+    /** 触发免费旋转的散牌，不参与成对与三条。 */
+    SCATTER("💎", 2, 0),
 }
+
+/** 三个散牌触发的免费旋转次数。 */
+internal const val SLOT_FREE_SPINS = 8
+
+/** 免费旋转期间再中三个散牌追加的次数。 */
+internal const val SLOT_RETRIGGER_SPINS = 5
+
+/** 免费旋转期间所有赔付的倍数。 */
+internal const val SLOT_BONUS_MULTIPLIER = 2
 
 internal data class SlotResult(
     val reels: List<SlotSymbol>,
     val stake: Int,
     val payout: Int,
+    /** 三个散牌触发的免费旋转次数，其余情况为 0。 */
+    val freeSpins: Int = 0,
 ) {
     val net: Int get() = payout - stake
     val isTriple: Boolean get() = reels[0] == reels[1] && reels[1] == reels[2]
+    val scatterCount: Int get() = reels.count { it == SlotSymbol.SCATTER }
     val resultText: String
         get() = when {
+            freeSpins > 0 -> "三个 ${SlotSymbol.SCATTER.label}，触发 $freeSpins 次免费旋转"
+            scatterCount == 2 -> "两个 ${SlotSymbol.SCATTER.label}，返还本金"
             payout <= 0 -> "三个图案没有凑成组合"
             isTriple -> "三个 ${reels[0].label}，命中 ${reels[0].tripleMultiplier} 倍"
             reels.count { it == SlotSymbol.SEVEN } == 2 -> "两个 7，命中 5 倍"
             else -> "凑成一对，返还 2 倍"
         }
+}
+
+/**
+ * 免费旋转回合。
+ *
+ * 回合内不扣下注，每局按 [SLOT_BONUS_MULTIPLIER] 倍赔付并当场计入金币，
+ * 因此中途退出也不会漏掉已赢的奖励。再中三个散牌会追加旋转次数。
+ */
+internal data class SlotBonus(
+    val totalSpins: Int = 0,
+    val remainingSpins: Int = 0,
+    val earned: Int = 0,
+    val retriggers: Int = 0,
+) {
+    val active: Boolean get() = remainingSpins > 0
+
+    /** 用掉一次免费旋转，并按是否再次触发散牌追加次数。 */
+    fun advance(gain: Int, retriggered: Boolean): SlotBonus {
+        val extra = if (retriggered) SLOT_RETRIGGER_SPINS else 0
+        return copy(
+            totalSpins = totalSpins + extra,
+            remainingSpins = (remainingSpins - 1 + extra).coerceAtLeast(0),
+            earned = earned + gain,
+            retriggers = retriggers + if (retriggered) 1 else 0,
+        )
+    }
 }
 
 private fun pickSlotSymbol(random: Random): SlotSymbol {
@@ -648,6 +755,12 @@ private fun pickSlotSymbol(random: Random): SlotSymbol {
     return SlotSymbol.STAR
 }
 
+/**
+ * 转一次老虎机。
+ *
+ * 散牌单独按数量结算：三个触发免费旋转并返还两倍，两个返还本金。
+ * 其余三个相同按图案倍数赔付；两个 7 为 5 倍，任意一对返还 2 倍。
+ */
 internal fun spinSlot(
     stake: Int,
     random: Random = Random.Default,
@@ -656,7 +769,17 @@ internal fun spinSlot(
     require(stake > 0) { "下注金额必须大于 0" }
     val reels = forcedReels?.also { require(it.size == 3) }
         ?: List(3) { pickSlotSymbol(random) }
+    val scatters = reels.count { it == SlotSymbol.SCATTER }
+    // 散牌不占赔付线，剩下一两个图案才可能成对。
+    val paid = reels.filter { it != SlotSymbol.SCATTER }
     val payout = when {
+        scatters == 3 -> stake * 2
+        scatters == 2 -> stake
+        scatters == 1 -> when {
+            paid[0] == paid[1] && paid[0] == SlotSymbol.SEVEN -> stake * 5
+            paid[0] == paid[1] -> stake * 2
+            else -> 0
+        }
         reels[0] == reels[1] && reels[1] == reels[2] ->
             stake * reels[0].tripleMultiplier
         reels.count { it == SlotSymbol.SEVEN } == 2 -> stake * 5
@@ -664,5 +787,10 @@ internal fun spinSlot(
             stake * 2
         else -> 0
     }
-    return SlotResult(reels = reels, stake = stake, payout = payout)
+    return SlotResult(
+        reels = reels,
+        stake = stake,
+        payout = payout,
+        freeSpins = if (scatters == 3) SLOT_FREE_SPINS else 0,
+    )
 }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.floor
 import kotlin.random.Random
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -54,6 +56,9 @@ private val REEL_CELL_HEIGHT = 38.dp
 private const val REEL_STAGGER_MS = 220L
 private const val SPIN_BASE_MS = 2500
 private const val SPIN_STEP_MS = 220
+
+/** 免费旋转之间的间隔，比付费旋转短，连转起来更紧凑。 */
+private const val FREE_SPIN_GAP_MS = 620L
 
 /**
  * 转轮速度曲线的关键点（时间比例 → 相对速度）。
@@ -106,6 +111,7 @@ private fun slotSymbolColor(symbol: SlotSymbol): Color = when (symbol) {
     SlotSymbol.CHERRY -> Color(0xFFF26B8A)
     SlotSymbol.LEMON -> Color(0xFF8BD450)
     SlotSymbol.STAR -> Color(0xFFE9C46A)
+    SlotSymbol.SCATTER -> Color(0xFF7FE3FF)
 }
 
 /** 上电时停在中奖线里的三个图案。 */
@@ -151,15 +157,13 @@ internal fun SlotScreen(
     var spinning by remember { mutableStateOf(false) }
     var lastResult by remember { mutableStateOf<SlotResult?>(null) }
     var winIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var bonus by remember { mutableStateOf(SlotBonus()) }
+    var bonusSummary by remember { mutableStateOf<SlotBonus?>(null) }
     val lever = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
 
-    fun spin() {
-        if (spinning || stake !in 1..coins) return
-        val outcome = spinSlot(stake, Random.Default)
-        // 与其它玩法一致：点击瞬间结算，转轮动画只负责展示。
-        onCashDelta(outcome.net)
-
+    /** 把三列转轮滚到 [outcome] 的落点，再点亮中奖的那几列。 */
+    suspend fun animateReels(outcome: SlotResult) {
         val nextStrips = List(3) { index ->
             val current = strips[index]
             val currentIndex = positions[index].value.toInt().coerceIn(0, current.lastIndex)
@@ -175,9 +179,8 @@ internal fun SlotScreen(
         strips = nextStrips
         lastResult = null
         winIndices = emptySet()
-        spinning = true
-        scope.launch {
-            positions.forEach { it.snapTo(0f) }
+        positions.forEach { it.snapTo(0f) }
+        coroutineScope {
             launch { lever.animateTo(42f, tween(150)) }
             launch {
                 delay(180)
@@ -196,9 +199,45 @@ internal fun SlotScreen(
                 }
             }
             spins.forEach { it.join() }
-            delay(180)
-            winIndices = winningIndices(outcome)
-            lastResult = outcome
+        }
+        delay(180)
+        winIndices = winningIndices(outcome)
+        lastResult = outcome
+    }
+
+    fun spin() {
+        if (spinning || stake !in 1..coins) return
+        scope.launch {
+            spinning = true
+            bonusSummary = null
+
+            // 付费旋转：点击瞬间结算，转轮动画只负责展示。
+            val paid = spinSlot(stake, Random.Default)
+            onCashDelta(paid.net)
+            animateReels(paid)
+
+            var session = SlotBonus(
+                totalSpins = paid.freeSpins,
+                remainingSpins = paid.freeSpins,
+            )
+            if (session.active) {
+                bonus = session
+                delay(FREE_SPIN_GAP_MS)
+            }
+            // 免费旋转不扣下注，每局赔付按倍数直接入账，中途退出也不会漏算。
+            while (session.remainingSpins > 0) {
+                val free = spinSlot(stake, Random.Default)
+                val gain = free.payout * SLOT_BONUS_MULTIPLIER
+                if (gain > 0) onCashDelta(gain)
+                session = session.advance(gain, free.freeSpins > 0)
+                animateReels(free)
+                bonus = session
+                if (session.remainingSpins > 0) delay(FREE_SPIN_GAP_MS)
+            }
+            if (session.totalSpins > 0) {
+                bonusSummary = session
+                bonus = SlotBonus()
+            }
             spinning = false
         }
     }
@@ -207,6 +246,8 @@ internal fun SlotScreen(
     CasinoGameLayout(
         title = "老虎机",
         subtitle = when {
+            bonus.active ->
+                "免费旋转 · 剩余 ${bonus.remainingSpins} / ${bonus.totalSpins} 次"
             spinning -> "转轮转动中，请稍候…"
             last != null -> "上一局：${last.resultText}"
             else -> "三个转轮，凑齐相同图案中奖"
@@ -220,6 +261,7 @@ internal fun SlotScreen(
                 spinning = spinning,
                 winIndices = winIndices,
                 leverAngle = lever.value,
+                bonus = bonus,
             )
         },
         bottomContent = {
@@ -230,6 +272,7 @@ internal fun SlotScreen(
             ) {
                 Text(
                     when {
+                        bonus.active -> "免费旋转中 · 还剩 ${bonus.remainingSpins} 次"
                         spinning -> "转轮转动中…"
                         stake !in 1..coins -> "金币不足，回农场收一轮"
                         else -> "拉杆 · $stake 金币"
@@ -238,6 +281,20 @@ internal fun SlotScreen(
             }
         },
     ) {
+        val summary = bonusSummary
+        if (!spinning && summary != null) {
+            CasinoResultBanner(
+                title = "免费旋转结束 · 共 ${summary.totalSpins} 次",
+                detail = buildString {
+                    append("本轮免费旋转赢得 ${summary.earned} 金币")
+                    if (summary.retriggers > 0) {
+                        append("，中途再次触发 ${summary.retriggers} 次")
+                    }
+                },
+                tone = if (summary.earned > 0) CasinoColors.Win else CasinoColors.Push,
+            )
+        }
+
         if (!spinning) {
             lastResult?.let { result ->
                 CasinoResultBanner(
@@ -279,9 +336,9 @@ internal fun SlotScreen(
                 )
             }
             Text(
-                text = SlotSymbol.entries.joinToString(" · ") {
-                    "${it.label} ×${it.tripleMultiplier}"
-                },
+                text = SlotSymbol.entries
+                    .filter { it != SlotSymbol.SCATTER }
+                    .joinToString(" · ") { "${it.label} ×${it.tripleMultiplier}" },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -289,6 +346,12 @@ internal fun SlotScreen(
                 text = "两个 7 ×5 · 任意一对 ×2；三个相同按图案倍数赔付。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "三个 ${SlotSymbol.SCATTER.label} ×2 并触发 8 次免费旋转，" +
+                    "免费旋转期间所有赔付 ×2，再中三个再追加 5 次。",
+                style = MaterialTheme.typography.labelSmall,
+                color = CasinoColors.Gold.copy(alpha = 0.85f),
             )
         }
 
@@ -304,6 +367,7 @@ private fun SlotMachine(
     spinning: Boolean,
     winIndices: Set<Int>,
     leverAngle: Float,
+    bonus: SlotBonus,
 ) {
     FeltPanel {
         Row(
@@ -332,6 +396,44 @@ private fun SlotMachine(
                             .background(CasinoColors.Gold.copy(alpha = lit), CircleShape),
                     )
                 }
+            }
+        }
+
+        // 免费旋转期间机器顶部亮起奖励条，随时能看到还剩几次。
+        if (bonus.active) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CasinoColors.Gold.copy(alpha = 0.16f))
+                    .border(
+                        width = 1.dp,
+                        color = CasinoColors.Gold.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(8.dp),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "FREE SPINS",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = CasinoColors.Gold,
+                    letterSpacing = 1.2.sp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "剩余 ${bonus.remainingSpins} / ${bonus.totalSpins}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.82f),
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "已赢 ${bonus.earned}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CasinoColors.Gold,
+                )
             }
         }
 
