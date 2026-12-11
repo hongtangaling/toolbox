@@ -31,7 +31,7 @@ class CasinoModelsTest {
             ),
         )
         assertEquals(BlackjackStatus.SETTLED, round.status)
-        assertEquals(BlackjackOutcome.BLACKJACK, round.outcome)
+        assertEquals(BlackjackOutcome.BLACKJACK, round.hands.single().outcome)
         assertEquals(250, round.payout)
         assertEquals(150, round.net)
     }
@@ -50,7 +50,7 @@ class CasinoModelsTest {
         val doubled = doubleBlackjack(round)
         assertEquals(200, doubled.stake)
         assertEquals(BlackjackStatus.SETTLED, doubled.status)
-        assertEquals(BlackjackOutcome.WIN, doubled.outcome)
+        assertEquals(BlackjackOutcome.WIN, doubled.hands.single().outcome)
         assertEquals(400, doubled.payout)
     }
 
@@ -304,5 +304,165 @@ class CasinoModelsTest {
         assertEquals(350, rouletteTotalStake(entries))
         // 金额为 0 的下注不入账。
         assertEquals(2, addRouletteEntry(entries, RouletteBet.BLACK, 0, 0).size)
+    }
+
+    @Test
+    fun `庄家明牌 A 时先进入保险阶段`() {
+        val round = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(card(5), card(1), card(6), card(9), card(10), card(2)),
+        )
+        assertEquals(BlackjackStatus.INSURANCE, round.status)
+        assertTrue(round.canInsure)
+        assertEquals(11, round.hands.single().total)
+        // 保险押底注的一半。
+        assertEquals(100, round.baseStake)
+    }
+
+    @Test
+    fun `买到保险且庄家是黑杰克时恰好保本`() {
+        val round = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(card(5), card(1), card(6), card(13), card(10), card(2)),
+        )
+        assertEquals(BlackjackStatus.INSURANCE, round.status)
+
+        val insured = takeInsurance(round, accept = true)
+        assertEquals(BlackjackStatus.SETTLED, insured.status)
+        assertEquals(50, insured.insuranceStake)
+        assertEquals(150, insured.insurancePayout)
+        // 押 100 的手输掉，保险 50 赢 100，刚好相抵。
+        assertEquals(0, insured.net)
+
+        val notInsured = takeInsurance(round, accept = false)
+        assertEquals(-100, notInsured.net)
+    }
+
+    @Test
+    fun `买了保险但庄家不是黑杰克时保险输掉`() {
+        val round = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(card(5), card(1), card(6), card(9), card(10), card(2)),
+        )
+        val next = takeInsurance(round, accept = true)
+        assertEquals(BlackjackStatus.PLAYER, next.status)
+        assertEquals(50, next.insuranceStake)
+        assertEquals(0, next.insurancePayout)
+        // 保险先输掉，这一手还没有结算。
+        assertEquals(-150, next.net)
+    }
+
+    @Test
+    fun `庄家十点明牌配 A 暗牌时直接结算`() {
+        val round = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(card(5), card(10), card(6), card(1), card(10), card(2)),
+        )
+        assertEquals(BlackjackStatus.SETTLED, round.status)
+        assertEquals(BlackjackOutcome.LOSE, round.hands.single().outcome)
+        assertEquals(-100, round.net)
+    }
+
+    @Test
+    fun `两张同点数才能分牌`() {
+        val same = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(card(8), card(9), card(8), card(7), card(3), card(5)),
+        )
+        assertTrue(same.canSplit)
+
+        val different = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(card(8), card(9), card(6), card(7), card(3), card(5)),
+        )
+        // 8 和 6 的总和是偶数，但点数不同，不能分牌。
+        assertFalse(different.canSplit)
+
+        // 10、J、Q、K 都按 10 点算，可以互分。
+        val tens = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(card(10), card(9), card(12), card(7), card(3), card(5)),
+        )
+        assertTrue(tens.canSplit)
+    }
+
+    @Test
+    fun `分牌后各补一张并逐手行动`() {
+        val round = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(card(8), card(9), card(8), card(7), card(3), card(5)),
+        )
+        val split = splitBlackjack(round)
+        assertEquals(2, split.hands.size)
+        assertEquals(200, split.stake)
+        assertEquals(0, split.activeHand)
+        assertEquals(listOf(11, 13), split.hands.map { it.total })
+        assertTrue(split.hands.all { it.fromSplit })
+
+        val afterStand = standBlackjack(split)
+        assertEquals(BlackjackStatus.PLAYER, afterStand.status)
+        assertEquals(1, afterStand.activeHand)
+    }
+
+    @Test
+    fun `A 分牌只补一张且二十一点按一赔一`() {
+        val round = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(card(1), card(9), card(1), card(7), card(10), card(8), card(4)),
+        )
+        val split = splitBlackjack(round)
+        assertEquals(2, split.hands.size)
+        assertTrue(split.hands.all { it.splitAces })
+        assertEquals(21, split.hands[0].total)
+        assertEquals(19, split.hands[1].total)
+        // 两手都直接停牌，庄家补到 17 点后结算。
+        assertEquals(BlackjackStatus.SETTLED, split.status)
+        assertEquals(BlackjackOutcome.WIN, split.hands[0].outcome)
+        // 分牌得来的 21 点不是黑杰克：押 100 只赔 200，而不是 250。
+        assertEquals(200, split.hands[0].payout)
+        assertEquals(BlackjackOutcome.LOSE, split.hands[1].outcome)
+        assertEquals(0, split.net)
+    }
+
+    @Test
+    fun `最多只能拆成三手`() {
+        val round = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(
+                card(8), card(9),
+                card(8), card(7),
+                card(8), card(8),
+                card(5), card(6),
+            ),
+        )
+        val two = splitBlackjack(round)
+        assertEquals(2, two.hands.size)
+        assertEquals(16, two.hands[0].total)
+        assertTrue(two.canSplit)
+
+        val three = splitBlackjack(two)
+        assertEquals(3, three.hands.size)
+        assertFalse(three.canSplit)
+    }
+
+    @Test
+    fun `分牌后允许加倍并切到下一手`() {
+        val round = dealBlackjack(
+            stake = 100,
+            forcedDeck = listOf(
+                card(8), card(9),
+                card(8), card(7),
+                card(3), card(5),
+                card(2), card(4),
+            ),
+        )
+        val split = splitBlackjack(round)
+        assertTrue(split.canDouble)
+
+        val doubled = doubleBlackjack(split)
+        // 左手加倍后押 200，右手仍是底注 100。
+        assertEquals(300, doubled.stake)
+        assertEquals(1, doubled.activeHand)
+        assertTrue(doubled.hands[0].doubled)
     }
 }
