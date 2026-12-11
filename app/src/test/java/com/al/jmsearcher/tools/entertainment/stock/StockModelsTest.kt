@@ -2638,6 +2638,31 @@ class StockModelsTest {
     }
 
     @Test
+    fun `打新冻结的申购款算在总资产里`() {
+        val offer = ipoOfferForDay(beijingDayIndex(TEST_NOW))
+        val subscribed = StockState().subscribeIpo(offer, 2, 100_000)
+        val cost = subscribed.ipo!!.cost
+
+        assertEquals(
+            StockState().totalAssets(100, TEST_NOW) + cost,
+            subscribed.totalAssets(100, TEST_NOW),
+        )
+    }
+
+    @Test
+    fun `清空重开会把打新冻结款退回`() {
+        val offer = ipoOfferForDay(beijingDayIndex(TEST_NOW))
+        val subscribed = StockState().subscribeIpo(offer, 2, 100_000)
+        val cost = subscribed.ipo!!.cost
+
+        val reset = subscribed.resetAccount(100, TEST_NOW)
+
+        assertNull(reset.state.ipo)
+        assertEquals(cost, reset.cashDelta)
+        assertEquals(100 + cost, reset.state.totalAssets(100 + cost, TEST_NOW))
+    }
+
+    @Test
     fun `新增存档字段可以往返且旧存档仍可读取`() {
         val day = beijingDayIndex(TEST_NOW)
         val offer = ipoOfferForDay(day)

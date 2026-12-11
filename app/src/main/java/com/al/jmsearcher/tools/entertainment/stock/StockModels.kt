@@ -4222,6 +4222,8 @@ internal data class StockState(
     fun totalAssets(coins: Int, now: Long): Int =
         (coins.coerceAtLeast(0) + orders.sumOf { it.frozenCoins } +
             (activeBet?.stake ?: 0) +
+            // 打新冻结的申购款还没上市，未中签会全额退回，所以仍算资产。
+            (ipo?.cost ?: 0) +
             marketValue(now) + shortValue(now) - marginDebt).coerceAtLeast(0)
 
     /** 记录（或刷新）某个交易日的权益快照，同日只保留一条。 */
@@ -4443,8 +4445,9 @@ internal data class StockState(
             (position.marginCoins + position.pnl(asset, asset.priceAt(now)) -
                 position.feeCoins).coerceAtLeast(0)
         }
-        // 等待结算的竞猜本金尚未回到金币，重开时按退款处理。
-        val pool = available + frozen + holdingsValue + shortsValue + (activeBet?.stake ?: 0)
+        // 等待结算的竞猜本金与打新冻结款尚未回到金币，重开时按退款处理。
+        val pool = available + frozen + holdingsValue + shortsValue +
+            (activeBet?.stake ?: 0) + (ipo?.cost ?: 0)
         val repaid = minOf(pool, marginDebt)
         val finalCoins = pool - repaid
         val day = beijingDayIndex(now)

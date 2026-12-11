@@ -9,7 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -2610,6 +2610,8 @@ private fun PositionsPage(
             coins = coins,
             marketValue = state.marketValue(now),
             frozenCoins = state.orders.sumOf { it.frozenCoins },
+            betStake = state.activeBet?.stake ?: 0,
+            ipoFrozen = state.ipo?.cost ?: 0,
             marginDebt = state.marginDebt,
             shortMargin = state.shortMarginTotal(),
             shortPnl = state.shortPnl(now),
@@ -3258,6 +3260,8 @@ private fun AccountCard(
     coins: Int,
     marketValue: Int,
     frozenCoins: Int,
+    betStake: Int,
+    ipoFrozen: Int,
     marginDebt: Int,
     shortMargin: Int,
     shortPnl: Int,
@@ -3272,8 +3276,10 @@ private fun AccountCard(
     onRequestReset: () -> Unit,
     onShowAchievements: () -> Unit,
 ) {
-    val totalAssets = (coins + frozenCoins + marketValue + shortMargin + shortPnl - marginDebt)
-        .coerceAtLeast(0)
+    // 与 StockState.totalAssets 保持同一口径：冻结资金和竞猜在押都算资产。
+    val totalAssets =
+        (coins + frozenCoins + betStake + ipoFrozen + marketValue + shortMargin + shortPnl -
+            marginDebt).coerceAtLeast(0)
     val returnPercent = if (costBasis > 0) {
         unrealized.toDouble() / costBasis * 100.0
     } else {
@@ -3408,10 +3414,14 @@ private fun AccountCard(
             }
 
             Text(
-                text = "持仓收益率 ${formatPercent(returnPercent)}" +
-                    if (frozenCoins > 0) " · 挂单冻结 $frozenCoins 金币" else "",
+                text = buildString {
+                    append("持仓收益率 ${formatPercent(returnPercent)}")
+                    if (frozenCoins > 0) append(" · 挂单冻结 $frozenCoins 金币")
+                    if (betStake > 0) append(" · 竞猜在押 $betStake 金币")
+                    if (ipoFrozen > 0) append(" · 打新冻结 $ipoFrozen 金币")
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (frozenCoins > 0) {
+                color = if (frozenCoins > 0 || betStake > 0 || ipoFrozen > 0) {
                     GOLD_COLOR
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -3779,16 +3789,18 @@ private fun IndexBetCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "押模拟综合指数收盘涨跌",
+                        text = "押指数收盘涨跌",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                     )
                 }
                 if (settled > 0) {
                     Text(
-                        text = "战绩 ${state.betWins} 胜 ${state.betLosses} 负",
+                        text = "${state.betWins}胜${state.betLosses}负",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                     )
                 }
                 if (state.betHistory.isNotEmpty()) {
@@ -3827,7 +3839,16 @@ private fun IndexBetCard(
                             )
                             Text(
                                 text = if (now < active.closeTime) {
-                                    "等待 ${formatClock(active.closeTime)} 收盘结算"
+                                    // 收盘后才下注会顺延到下一个交易日，带上日期才不会误读成今天。
+                                    val closeDay = beijingDayIndex(active.closeTime)
+                                    val whenText = if (closeDay == beijingDayIndex(now)) {
+                                        formatClock(active.closeTime)
+                                    } else {
+                                        // 只留「月-日」，跨年也不会有歧义。
+                                        formatBeijingDate(closeDay).substringAfter('-') +
+                                            " " + formatClock(active.closeTime)
+                                    }
+                                    "等待 $whenText 收盘结算"
                                 } else {
                                     "已收盘，等待结算"
                                 },
@@ -3969,18 +3990,19 @@ private fun IndexBetCard(
                         append(if (result.directionUp) "看涨" else "看跌")
                         append(" · 指数 ")
                         append(formatPercent(result.changePercent))
-                        append(" · ")
-                        if (result.flat) {
-                            append("平局退款")
-                        } else if (result.won) {
-                            append("命中 +${result.payout - result.stake}")
-                        } else {
-                            append("未中 -${result.stake}")
-                        }
                     },
                     style = MaterialTheme.typography.labelMedium,
-                    color = tone,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = when {
+                        result.flat -> "平局，本金已退回"
+                        result.won -> "命中 +${formatCoins(result.payout - result.stake)} 金币"
+                        else -> "未中 -${formatCoins(result.stake)} 金币"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = tone,
                 )
             }
 
@@ -5415,13 +5437,14 @@ private fun SessionChart(asset: StockAsset, now: Long, modifier: Modifier = Modi
                     }
                 }
                 .pointerInput(points.size) {
-                    detectDragGestures(
+                    // 只认横向拖动：竖向滑动要留给页面滚动，否则图表会吃掉手势。
+                    detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             cursor = (offset.x / size.width * (points.size - 1))
                                 .roundToInt()
                                 .coerceIn(0, points.lastIndex)
                         },
-                        onDrag = { change, _ ->
+                        onHorizontalDrag = { change, _ ->
                             cursor = (change.position.x / size.width * (points.size - 1))
                                 .roundToInt()
                                 .coerceIn(0, points.lastIndex)
@@ -5710,13 +5733,14 @@ private fun CandleChart(
                 }
                 .pointerInput(bars.size) {
                     if (bars.isEmpty()) return@pointerInput
-                    detectDragGestures(
+                    // 只认横向拖动，竖向留给页面滚动。
+                    detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             cursor = (offset.x / size.width * bars.size)
                                 .toInt()
                                 .coerceIn(0, bars.lastIndex)
                         },
-                        onDrag = { change, _ ->
+                        onHorizontalDrag = { change, _ ->
                             cursor = (change.position.x / size.width * bars.size)
                                 .toInt()
                                 .coerceIn(0, bars.lastIndex)
@@ -8172,6 +8196,8 @@ private fun PerformanceReportDialog(
 ) {
     val totalAssets = state.totalAssets(coins, now)
     val marketValue = state.marketValue(now)
+    val unsettled = state.orders.sumOf { it.frozenCoins } +
+        (state.activeBet?.stake ?: 0) + (state.ipo?.cost ?: 0)
     val unrealized = state.unrealizedPnl(now)
     val dayPnl = state.dayPnl(now)
     val winRate = state.winRate()
@@ -8179,11 +8205,6 @@ private fun PerformanceReportDialog(
     val equity = state.equity
     val firstTotal = equity.firstOrNull()?.total
     val lastTotal = equity.lastOrNull()?.total
-    val curveChange = if (firstTotal != null && lastTotal != null && firstTotal > 0) {
-        (lastTotal - firstTotal).toDouble() / firstTotal * 100.0
-    } else {
-        null
-    }
     val positions = state.holdings.values.mapNotNull { holding ->
         val asset = StockAsset.fromId(holding.assetId) ?: return@mapNotNull null
         asset to holding.marketValue(asset, asset.priceAt(now))
@@ -8217,6 +8238,13 @@ private fun PerformanceReportDialog(
                         value = marketValue.toString(),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f),
+                    )
+                }
+                if (unsettled > 0) {
+                    Text(
+                        text = "另有 $unsettled 金币处于委托冻结或竞猜在押，未计入可用资金但已算进总资产。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GOLD_COLOR,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -8280,9 +8308,10 @@ private fun PerformanceReportDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
+                    // 农场随时能往账户里转金币，百分比会把「转入」算成收益，所以只报金额。
                     text = "权益曲线 · 每日快照 ${equity.size} 天" +
-                        if (curveChange != null) {
-                            " · 区间 " + formatPercent(curveChange)
+                        if (firstTotal != null && lastTotal != null) {
+                            " · 区间 ${formatSignedCoins(lastTotal - firstTotal)} 金币"
                         } else {
                             ""
                         },
